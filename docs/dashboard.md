@@ -117,6 +117,8 @@ Nops redacts the plan diff before saving or showing it: a secret value
 becomes `<redacted>`, and you still see which field changed. It redacts:
 
 - every environment variable (`Env[...]`);
+- every artifact option except `ref`, `rev`, `depth`, `archive`, `checksum`
+  and `filename`;
 - template bodies, artifact headers and service check headers;
 - any field whose name contains `password`, `token`, `secret`, `auth`,
   `credential`, `privatekey` or `apikey`;
