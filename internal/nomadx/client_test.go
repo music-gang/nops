@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -452,8 +453,10 @@ func TestAllocations(t *testing.T) {
 		t.Fatalf("got %d allocs, want %d: %+v", len(got), len(want), got)
 	}
 	for i := range want {
-		if got[i] != want[i] {
-			t.Errorf("alloc %d = %+v, want %+v", i, got[i], want[i])
+		g := got[i]
+		g.Tasks = nil // TestAllocationsTasks
+		if !reflect.DeepEqual(g, want[i]) {
+			t.Errorf("alloc %d = %+v, want %+v", i, g, want[i])
 		}
 	}
 
@@ -581,27 +584,26 @@ func TestAllocationsCarryGroupAndDeploymentHealth(t *testing.T) {
 
 // RunningSince is the latest start or restart of the tasks meant to run, and
 // zero while one of them is not running.
-func TestAllocationsRunningSince(t *testing.T) {
+func TestAllocationsTasks(t *testing.T) {
 	_, c := newStub(t, 200, `[
 	  {"ID":"a1","ClientStatus":"running","TaskStates":{
-	    "init":{"State":"dead","Failed":false,"StartedAt":"2026-11-27T10:00:00Z"},
-	    "main":{"State":"running","StartedAt":"2026-11-27T10:00:05Z"},
-	    "side":{"State":"running","StartedAt":"2026-11-27T10:00:01Z","Restarts":1,"LastRestart":"2026-11-27T10:00:09Z"}}},
-	  {"ID":"a2","ClientStatus":"running","TaskStates":{
-	    "main":{"State":"pending","StartedAt":"2026-11-27T10:00:05Z","Restarts":1,"LastRestart":"2026-11-27T10:00:07Z"}}},
-	  {"ID":"a3","ClientStatus":"running","TaskStates":{
-	    "init":{"State":"dead","Failed":true},
-	    "main":{"State":"running","StartedAt":"2026-11-27T10:00:05Z"}}},
-	  {"ID":"a4","ClientStatus":"pending"}
+	    "init":{"State":"dead","Failed":true,"StartedAt":"2026-11-27T10:00:00Z"},
+	    "main":{"State":"running","StartedAt":"2026-11-27T10:00:05Z","Restarts":1,"LastRestart":"2026-11-27T10:00:09Z"},
+	    "gone":null}},
+	  {"ID":"a2","ClientStatus":"pending"}
 	]`)
 	got, err := c.Allocations(context.Background(), "default", "web")
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []time.Time{time.Date(2026, 11, 27, 10, 0, 9, 0, time.UTC), {}, {}, {}}
+	at := func(sec int) time.Time { return time.Date(2026, 11, 27, 10, 0, sec, 0, time.UTC) }
+	want := []map[string]Task{
+		{"init": {State: "dead", Failed: true, StartedAt: at(0)}, "main": {State: "running", StartedAt: at(5), LastRestart: at(9)}},
+		{},
+	}
 	for i, w := range want {
-		if !got[i].RunningSince.Equal(w) {
-			t.Errorf("%s: RunningSince = %v, want %v", got[i].ID, got[i].RunningSince, w)
+		if !reflect.DeepEqual(got[i].Tasks, w) {
+			t.Errorf("%s: Tasks = %+v, want %+v", got[i].ID, got[i].Tasks, w)
 		}
 	}
 }
