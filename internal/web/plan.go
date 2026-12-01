@@ -8,7 +8,6 @@ import (
 	"path"
 	"regexp"
 	"strings"
-	"time"
 
 	"github.com/music-gang/nops/internal/acl"
 	"github.com/music-gang/nops/internal/engine"
@@ -98,13 +97,11 @@ func (s *server) apiPlan(w http.ResponseWriter, r *http.Request) {
 	}
 	sub := subjectOf(r.Context())
 	allow := func(ns string) bool { return sub.acl.Allow(ns, acl.Plan) }
-	plan, err := s.engine.Plan(r.Context(), gitwatch.Snapshot{Repository: req.Repository, Commit: req.Commit, Files: selected}, allow)
 	// A plan waits for the one before it and parses and plans in Nomad: the
-	// write timeout counts from its answer, not from the request. The client
-	// going away ends it.
-	if s.writeWait > 0 {
-		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(s.writeWait)) // without support, the server's deadline stands
-	}
+	// write timeout counts from its answer, not from the request.
+	release := s.holdWriteDeadline(w)
+	plan, err := s.engine.Plan(r.Context(), gitwatch.Snapshot{Repository: req.Repository, Commit: req.Commit, Files: selected}, allow)
+	release()
 	switch {
 	case errors.Is(err, engine.ErrUnknownRepository):
 		apiError(w, http.StatusNotFound, fmt.Sprintf("no repository is named %q", req.Repository))

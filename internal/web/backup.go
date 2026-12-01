@@ -13,7 +13,11 @@ import (
 // broken copy is logged and the connection ends short, which the client sees
 // as an incomplete download.
 func (s *server) sendBackup(w http.ResponseWriter, r *http.Request) error {
+	// Copying the database writes nothing: the write timeout counts from the
+	// copy, not from the request.
+	release := s.holdWriteDeadline(w)
 	f, err := s.access.Backup(r.Context(), auditOf(subjectOf(r.Context())))
+	release()
 	if err != nil {
 		return err
 	}
@@ -49,6 +53,21 @@ func (d deadlineWriter) Write(p []byte) (int, error) {
 		}
 	}
 	return d.w.Write(p)
+}
+
+// holdWriteDeadline lifts the write deadline of w while a handler waits before
+// its first byte, and returns the func that gives the answer the server's write
+// timeout from then on. Over HTTP/2 a deadline that fires during the wait
+// resets the stream, and no later deadline brings it back. The client going
+// away still ends the wait, through the request's context. Without a write
+// timeout, or a writer that takes no deadline, the server's deadline stands.
+func (s *server) holdWriteDeadline(w http.ResponseWriter) (release func()) {
+	if s.writeWait <= 0 {
+		return func() {}
+	}
+	rc := http.NewResponseController(w)
+	_ = rc.SetWriteDeadline(time.Time{})
+	return func() { _ = rc.SetWriteDeadline(time.Now().Add(s.writeWait)) }
 }
 
 // apiBackup is GET /api/backup.

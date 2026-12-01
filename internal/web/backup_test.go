@@ -1,14 +1,17 @@
 package web
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/music-gang/nops/internal/secret"
 	"github.com/music-gang/nops/internal/store"
 )
 
@@ -176,6 +179,39 @@ func TestDeadlineWriterWithoutTimeoutLeavesTheDeadlineAlone(t *testing.T) {
 	if _, err := w.Write([]byte("x")); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// slowBackup is an AccessStore whose backups take wait to copy the database.
+type slowBackup struct {
+	AccessStore
+	wait time.Duration
+}
+
+func (s slowBackup) Backup(ctx context.Context, by store.Audit) (*os.File, error) {
+	time.Sleep(s.wait)
+	return s.AccessStore.Backup(ctx, by)
+}
+
+// A database that takes longer to copy than the write timeout still downloads:
+// nothing is written while it is copied.
+func TestAPIBackupOutlastsTheWriteTimeoutWhileTheDatabaseIsCopied(t *testing.T) {
+	const timeout = 100 * time.Millisecond
+	boot := secret.New()
+	ts := newTestServerLogin(t, &fakeStore{}, &fakeEngine{}, "", nil, "", nil, func(o *Options) {
+		o.ACL, o.BootstrapToken = true, boot
+		o.Access = slowBackup{AccessStore: o.Access, wait: 3 * timeout}
+		o.WriteTimeout = timeout
+	})
+
+	overBothProtocols(t, ts.h, timeout, func(t *testing.T, url string, c *http.Client) *http.Response {
+		req, _ := http.NewRequest("GET", url+"/api/backup", nil)
+		req.Header.Set("Authorization", "Bearer "+boot)
+		resp, err := c.Do(req)
+		if err != nil {
+			t.Fatalf("the backup was cut: %v", err)
+		}
+		return resp
+	})
 }
 
 // zeros is an endless reader of zero bytes.
