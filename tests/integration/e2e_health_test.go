@@ -371,8 +371,29 @@ func TestEngineApplyBatchHealthyOnceRunningCompletesWhileItRuns(t *testing.T) {
 	if len(allocs) != 1 || allocs[0].ClientStatus != "running" {
 		t.Fatalf("allocations = %+v, want one still running", allocs)
 	}
-	if ran := done.Sub(allocs[0].RunningSince); ran < 10*time.Second {
+	if ran := done.Sub(allocs[0].Tasks["t"].StartedAt); ran < 10*time.Second {
 		t.Errorf("completed after the task ran %s, want at least 10s", ran)
+	}
+}
+
+// TestEngineApplyHealthyOnceRunningWithAPoststopTask: a poststop task, pending
+// while the job runs, doesn't keep its deployment from completing.
+func TestEngineApplyHealthyOnceRunningWithAPoststopTask(t *testing.T) {
+	_, raw := newClient(t)
+	jobID := uniqueID(t, raw, "cleanup")
+	hcl := strings.Replace(healthyOnceRunningHCL(jobID, "sleep 600", 0), `    task "t" {`, `    task "cleanup" {
+      lifecycle {
+        hook = "poststop"
+      }
+      driver = "raw_exec"
+      config {
+        command = "/bin/true"
+      }
+    }
+    task "t" {`, 1)
+
+	if got := applyUntilDone(t, jobID, hcl); got.State != store.StateCompleted {
+		t.Fatalf("deployment %s (%s), want completed while the job runs", got.State, got.Error)
 	}
 }
 

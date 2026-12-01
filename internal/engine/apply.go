@@ -786,6 +786,7 @@ func (e *Engine) applyHealth(ctx context.Context, log *slog.Logger, d *store.Dep
 		return healthWaiting, "", err
 	}
 	toCompletion := runsToCompletion(live) && meta.ParseJob(spec).Healthy != meta.HealthyRunning
+	poststop := poststopTasks(live)
 	for _, a := range ours {
 		if a.NextAllocation != "" || a.ClientStatus == "complete" {
 			continue
@@ -793,7 +794,7 @@ func (e *Engine) applyHealth(ctx context.Context, log *slog.Logger, d *store.Dep
 		if a.ClientStatus != "running" || toCompletion {
 			return healthWaiting, evals.NoRoom, nil // still starting, or still running a batch
 		}
-		if a.RunningSince.IsZero() || e.now().Sub(a.RunningSince) < minRunning {
+		if since := runningSince(a, poststop[a.TaskGroup]); since.IsZero() || e.now().Sub(since) < minRunning {
 			return healthWaiting, evals.NoRoom, nil // not running long enough yet
 		}
 	}
@@ -812,6 +813,56 @@ func (e *Engine) applyHealth(ctx context.Context, log *slog.Logger, d *store.Dep
 	}
 	return healthHealthy, reason, nil
 }
+
+// runningSince is since when every task of an allocation that has not
+// finished well has been running without a restart, as the client's clock
+// says: the latest of their starts and restarts. Zero while one of them is not
+// running. A task that finished without failing, like a prestart task, does
+// not count, nor one of leftOut.
+func runningSince(a nomadx.Alloc, leftOut map[string]bool) time.Time {
+	var since time.Time
+	for name, t := range a.Tasks {
+		switch {
+		case leftOut[name], t.State == taskDead && !t.Failed:
+			continue
+		case t.State != taskRunning:
+			return time.Time{}
+		}
+		for _, at := range []time.Time{t.StartedAt, t.LastRestart} {
+			if at.After(since) {
+				since = at
+			}
+		}
+	}
+	return since
+}
+
+// poststopTasks are the poststop tasks of each group of a job: Nomad keeps
+// them pending until the other tasks of the allocation stop.
+func poststopTasks(job *api.Job) map[string]map[string]bool {
+	out := map[string]map[string]bool{}
+	for _, g := range job.TaskGroups {
+		if g == nil || g.Name == nil {
+			continue
+		}
+		for _, t := range g.Tasks {
+			if t == nil || t.Lifecycle == nil || t.Lifecycle.Hook != api.TaskLifecycleHookPoststop {
+				continue
+			}
+			if out[*g.Name] == nil {
+				out[*g.Name] = map[string]bool{}
+			}
+			out[*g.Name][t.Name] = true
+		}
+	}
+	return out
+}
+
+// The states of a task, which the api package has no constants for.
+const (
+	taskRunning = "running"
+	taskDead    = "dead"
+)
 
 // minRunning is how long the tasks of an allocation run without a restart
 // before it counts as running, when no Nomad deployment decides it: Nomad's

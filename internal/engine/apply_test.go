@@ -562,6 +562,11 @@ func TestStepRegisterTimeoutSurvivesRestart(t *testing.T) {
 // harness clock starts, well past minRunning.
 var runningLongAgo = time.Date(2026, 9, 24, 11, 0, 0, 0, time.UTC)
 
+// runningFrom is the one task of an allocation, running since at.
+func runningFrom(at time.Time) map[string]nomadx.Task {
+	return map[string]nomadx.Task{"t": {State: "running", StartedAt: at}}
+}
+
 // applyingWithIndex creates jobID's deployment registered at appliedIndex, as
 // job version 3.
 func (h *harness) applyingWithIndex(jobID string, job *api.Job, appliedIndex uint64) *store.Deployment {
@@ -639,7 +644,7 @@ func TestStepHealthAllocationsPathNoNomadDeployment(t *testing.T) {
 	// No Nomad deployment tracks this job (e.g. batch): health falls back to
 	// the allocations of the applied job version.
 	h.liveApplied("web", job, 9, 3)
-	h.nomad.setAllocs("web", nomadx.Alloc{ID: "a1", JobVersion: 3, ClientStatus: "running", RunningSince: runningLongAgo})
+	h.nomad.setAllocs("web", nomadx.Alloc{ID: "a1", JobVersion: 3, ClientStatus: "running", Tasks: runningFrom(runningLongAgo)})
 
 	h.step(d)
 
@@ -670,7 +675,7 @@ func TestStepHealthAllocationsPathWaitsForABatchRunToComplete(t *testing.T) {
 			job.Type = &tc.jobType
 			d := h.applyingWithIndex("web", job, 9)
 			h.liveApplied("web", job, 9, 3)
-			h.nomad.setAllocs("web", nomadx.Alloc{ID: "a1", JobVersion: 3, ClientStatus: tc.status, RunningSince: runningLongAgo, DesiredStatus: "run"})
+			h.nomad.setAllocs("web", nomadx.Alloc{ID: "a1", JobVersion: 3, ClientStatus: tc.status, Tasks: runningFrom(runningLongAgo), DesiredStatus: "run"})
 
 			h.step(d)
 
@@ -701,7 +706,7 @@ func TestStepHealthOfABatchJobWithTheHealthyKey(t *testing.T) {
 			job.Type = &tc.jobType
 			d := h.applyingWithIndex("web", job, 9)
 			h.liveApplied("web", job, 9, 3)
-			h.nomad.setAllocs("web", nomadx.Alloc{ID: "a1", JobVersion: 3, ClientStatus: tc.status, DesiredStatus: "run", RunningSince: runningLongAgo})
+			h.nomad.setAllocs("web", nomadx.Alloc{ID: "a1", JobVersion: 3, ClientStatus: tc.status, DesiredStatus: "run", Tasks: runningFrom(runningLongAgo)})
 
 			h.step(d)
 
@@ -742,7 +747,7 @@ func TestStepHealthWaitsForTheTasksToRunLongEnough(t *testing.T) {
 				t.Fatalf("with a task not running: state = %s, want applying", got.State)
 			}
 
-			alloc.RunningSince = h.clock.Now()
+			alloc.Tasks = runningFrom(h.clock.Now())
 			h.nomad.setAllocs("web", alloc)
 			h.clock.Advance(minRunning - time.Second)
 			h.step(h.get(d.ID))
@@ -759,12 +764,64 @@ func TestStepHealthWaitsForTheTasksToRunLongEnough(t *testing.T) {
 	}
 }
 
+// A poststop task waits, pending, for the other tasks to stop: the allocation
+// runs without it.
+func TestStepHealthLeavesOutAPoststopTask(t *testing.T) {
+	h := newHarness(t)
+	main, cleanup, poststop := "main", "cleanup", "poststop"
+	g := taskGroup("g", 1, false)
+	g.Tasks = []*api.Task{{Name: main}, {Name: cleanup, Lifecycle: &api.TaskLifecycle{Hook: poststop}}}
+	job := managed("web", "auto", nil, g)
+	d := h.applyingWithIndex("web", job, 9)
+	h.liveApplied("web", job, 9, 3)
+	h.nomad.setAllocs("web", nomadx.Alloc{ID: "a1", JobVersion: 3, ClientStatus: "running", DesiredStatus: "run", TaskGroup: "g",
+		Tasks: map[string]nomadx.Task{main: {State: "running", StartedAt: runningLongAgo}, cleanup: {State: "pending"}}})
+
+	h.step(d)
+
+	if got := h.get(d.ID); got.State != store.StateCompleted {
+		t.Fatalf("state = %s (%s), want completed", got.State, got.Error)
+	}
+}
+
+func TestRunningSince(t *testing.T) {
+	at := func(sec int) time.Time { return runningLongAgo.Add(time.Duration(sec) * time.Second) }
+	for name, tc := range map[string]struct {
+		tasks   map[string]nomadx.Task
+		leftOut map[string]bool
+		want    time.Time
+	}{
+		"the latest start or restart": {tasks: map[string]nomadx.Task{
+			"main": {State: "running", StartedAt: at(5)},
+			"side": {State: "running", StartedAt: at(1), LastRestart: at(9)}}, want: at(9)},
+		"a prestart task that finished well": {tasks: map[string]nomadx.Task{
+			"init": {State: "dead", StartedAt: at(0)},
+			"main": {State: "running", StartedAt: at(5)}}, want: at(5)},
+		"a prestart task that failed": {tasks: map[string]nomadx.Task{
+			"init": {State: "dead", Failed: true},
+			"main": {State: "running", StartedAt: at(5)}}},
+		"a task waiting to restart": {tasks: map[string]nomadx.Task{
+			"main": {State: "pending", StartedAt: at(5), LastRestart: at(7)}}},
+		"a poststop task": {tasks: map[string]nomadx.Task{
+			"main":    {State: "running", StartedAt: at(5)},
+			"cleanup": {State: "pending"}}, leftOut: map[string]bool{"cleanup": true}, want: at(5)},
+		"a pending task that is not poststop": {tasks: map[string]nomadx.Task{
+			"main":    {State: "running", StartedAt: at(5)},
+			"cleanup": {State: "pending"}}, leftOut: map[string]bool{"other": true}},
+		"no task yet": {},
+	} {
+		if got := runningSince(nomadx.Alloc{Tasks: tc.tasks}, tc.leftOut); !got.Equal(tc.want) {
+			t.Errorf("%s: runningSince = %v, want %v", name, got, tc.want)
+		}
+	}
+}
+
 func TestStepHealthCompletedNotifiesWhenOptedIn(t *testing.T) {
 	h := newHarness(t)
 	job := managed("web", "auto", map[string]string{meta.KeyNotifyCompleted: "true"})
 	d := h.applyingWithIndex("web", job, 9)
 	h.liveApplied("web", job, 9, 3)
-	h.nomad.setAllocs("web", nomadx.Alloc{ID: "a1", JobVersion: 3, ClientStatus: "running", RunningSince: runningLongAgo})
+	h.nomad.setAllocs("web", nomadx.Alloc{ID: "a1", JobVersion: 3, ClientStatus: "running", Tasks: runningFrom(runningLongAgo)})
 
 	h.step(d)
 
@@ -814,7 +871,7 @@ func TestStepHealthAllocationsPathFollowsNomadsReschedule(t *testing.T) {
 			name: "lost and replaced by a running one",
 			allocs: []nomadx.Alloc{
 				{ID: "a1", JobVersion: 3, ClientStatus: "lost", DesiredStatus: "stop", Failure: "alloc is lost since its node is down", NextAllocation: "a2"},
-				{ID: "a2", JobVersion: 3, ClientStatus: "running", RunningSince: runningLongAgo, DesiredStatus: "run"},
+				{ID: "a2", JobVersion: 3, ClientStatus: "running", Tasks: runningFrom(runningLongAgo), DesiredStatus: "run"},
 			},
 			want: store.StateCompleted, message: "healthy after Nomad replaced 1 failed or lost allocation",
 		},
@@ -916,7 +973,7 @@ func TestStepHealthAllocationsPathLiveJobModifiedFails(t *testing.T) {
 	d := h.applyingWithIndex("web", job, 9)
 	h.liveApplied("web", job, 12, 4)
 	h.nomad.setDrift("web", &api.JobDiff{Type: "Edited", ID: "web"})
-	h.nomad.setAllocs("web", nomadx.Alloc{ID: "a1", JobVersion: 4, ClientStatus: "running", RunningSince: runningLongAgo})
+	h.nomad.setAllocs("web", nomadx.Alloc{ID: "a1", JobVersion: 4, ClientStatus: "running", Tasks: runningFrom(runningLongAgo)})
 
 	h.step(d)
 
@@ -970,7 +1027,7 @@ func TestStepHealthAllocationsPathWaitsForRoom(t *testing.T) {
 			job.Type = &jobType
 			d := h.applyingWithIndex("web", job, 9)
 			h.liveApplied("web", job, 9, 3)
-			h.nomad.setAllocs("web", nomadx.Alloc{ID: "a1", JobVersion: 3, ClientStatus: placed, RunningSince: runningLongAgo, DesiredStatus: "run"})
+			h.nomad.setAllocs("web", nomadx.Alloc{ID: "a1", JobVersion: 3, ClientStatus: placed, Tasks: runningFrom(runningLongAgo), DesiredStatus: "run"})
 			h.nomad.evals["web"] = nomadx.Evaluations{Blocked: true, NoRoom: "no room on 1 node (memory)"}
 
 			h.step(d)
@@ -1000,7 +1057,7 @@ func TestStepHealthAllocationsPathPerNodeJobSkipsFullNodes(t *testing.T) {
 			job.Type = &jobType
 			d := h.applyingWithIndex("web", job, 9)
 			h.liveApplied("web", job, 9, 3)
-			h.nomad.setAllocs("web", nomadx.Alloc{ID: "a1", JobVersion: 3, ClientStatus: placed, RunningSince: runningLongAgo, DesiredStatus: "run"})
+			h.nomad.setAllocs("web", nomadx.Alloc{ID: "a1", JobVersion: 3, ClientStatus: placed, Tasks: runningFrom(runningLongAgo), DesiredStatus: "run"})
 			h.nomad.evals["web"] = nomadx.Evaluations{Blocked: true, NoRoom: "no room on 1 node (memory)"}
 
 			h.step(d)
