@@ -1130,29 +1130,93 @@ job %q {
 	}
 
 	var first, again time.Time
-	waited := false // pending with RunningSince zero after the first start
+	waited := false // pending after the first start
 	for again.IsZero() {
 		allocs, err := c.Allocations(ctx, "default", id)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if len(allocs) == 1 {
-			a := allocs[0]
+			a, task := allocs[0], allocs[0].Tasks["t"]
 			switch {
 			case first.IsZero():
-				if a.ClientStatus == "running" {
-					first = a.RunningSince
+				if a.ClientStatus == "running" && task.State == "running" {
+					first = task.StartedAt
 				}
-			case a.ClientStatus == "pending" && a.RunningSince.IsZero():
+			case task.State == "pending":
 				waited = true
-			case waited && a.ClientStatus == "running" && a.RunningSince.After(first):
-				again = a.RunningSince
+			case waited && task.State == "running" && task.LastRestart.After(first):
+				again = task.LastRestart
 			}
 		}
 		select {
 		case <-ctx.Done():
-			t.Fatalf("first start %v, zero while restarting %v, start after the restart %v: want all three", first, waited, again)
+			t.Fatalf("first start %v, pending while restarting %v, restart after it %v: want all three", first, waited, again)
 		case <-time.After(100 * time.Millisecond):
 		}
+	}
+}
+
+// TestAPoststopTaskWaitsPendingWhileTheAllocationRuns settles what the health
+// of an allocation without a Nomad deployment leaves out: while the main task
+// runs, Nomad keeps a poststop task pending.
+func TestAPoststopTaskWaitsPendingWhileTheAllocationRuns(t *testing.T) {
+	c, raw := newClient(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	id := uniqueID(t, raw, "poststop")
+
+	job, err := c.ParseHCL(ctx, "default", fmt.Sprintf(`
+job %q {
+  type = "batch"
+  group "g" {
+    task "main" {
+      driver = "raw_exec"
+      config {
+        command = "/bin/sh"
+        args    = ["-c", "sleep 600"]
+      }
+    }
+    task "cleanup" {
+      lifecycle {
+        hook = "poststop"
+      }
+      driver = "raw_exec"
+      config {
+        command = "/bin/true"
+      }
+    }
+  }
+}`, id), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.RegisterCAS(ctx, job, 0, false, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	// Long enough after the main task starts for the poststop task to start, if
+	// Nomad started it.
+	var since time.Time
+	for since.IsZero() || time.Since(since) < 3*time.Second {
+		allocs, err := c.Allocations(ctx, "default", id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(allocs) == 1 && allocs[0].Tasks["main"].State == "running" && since.IsZero() {
+			since = time.Now()
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("the main task never ran")
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+	allocs, err := c.Allocations(ctx, "default", id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a := allocs[0]; a.ClientStatus != "running" || a.Tasks["main"].State != "running" || a.Tasks["cleanup"].State != "pending" {
+		t.Errorf("allocation %s, tasks %+v: want running, main running and cleanup pending", a.ClientStatus, a.Tasks)
 	}
 }

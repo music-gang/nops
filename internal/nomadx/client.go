@@ -327,11 +327,17 @@ type Alloc struct {
 	// FollowupEvalID is the evaluation that reschedules this allocation once
 	// its reschedule delay has passed. Empty when none is waiting.
 	FollowupEvalID string
-	// RunningSince is since when every task of the allocation that has not
-	// finished well has been running without a restart, as the client's clock
-	// says: the latest of their starts and restarts. Zero while one of them is
-	// not running.
-	RunningSince time.Time
+	// Tasks are the states of the allocation's tasks, by name.
+	Tasks map[string]Task
+}
+
+// Task is the state of one task of an allocation, as the client reports it:
+// the times are the client's clock.
+type Task struct {
+	State       string // pending, running or dead
+	Failed      bool
+	StartedAt   time.Time
+	LastRestart time.Time
 }
 
 // Allocations lists every allocation of a job, including finished ones.
@@ -358,7 +364,7 @@ func (c *Client) Allocations(ctx context.Context, ns, jobID string) ([]Alloc, er
 			TaskGroup:      s.TaskGroup,
 			NextAllocation: s.NextAllocation,
 			FollowupEvalID: s.FollowupEvalID,
-			RunningSince:   runningSince(s.TaskStates),
+			Tasks:          tasks(s.TaskStates),
 		}
 		if ds := s.DeploymentStatus; ds != nil {
 			a.Healthy, a.Canary = ds.Healthy, ds.Canary
@@ -497,32 +503,15 @@ func (c *Client) LatestDeployment(ctx context.Context, ns, jobID string) (*api.D
 	return d, nil
 }
 
-// The states of a task, which the api package has no constants for.
-const (
-	taskStateRunning = "running"
-	taskStateDead    = "dead"
-)
-
-// runningSince is Alloc.RunningSince for the task states of an allocation. A
-// task that finished without failing, like a prestart task, does not count.
-func runningSince(states map[string]*api.TaskState) time.Time {
-	var since time.Time
-	for _, ts := range states {
-		switch {
-		case ts == nil:
+func tasks(states map[string]*api.TaskState) map[string]Task {
+	out := make(map[string]Task, len(states))
+	for name, ts := range states {
+		if ts == nil {
 			continue
-		case ts.State == taskStateDead && !ts.Failed:
-			continue
-		case ts.State != taskStateRunning:
-			return time.Time{}
 		}
-		for _, t := range []time.Time{ts.StartedAt, ts.LastRestart} {
-			if t.After(since) {
-				since = t
-			}
-		}
+		out[name] = Task{State: ts.State, Failed: ts.Failed, StartedAt: ts.StartedAt, LastRestart: ts.LastRestart}
 	}
-	return since
+	return out
 }
 
 // failure builds a human-readable reason for a failed allocation.
