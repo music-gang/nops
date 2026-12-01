@@ -2,6 +2,8 @@ package web
 
 import (
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -162,22 +164,51 @@ func TestAPIPlanFollowsTheACL(t *testing.T) {
 // A plan that waits for another, or takes long in Nomad, still answers: the
 // write timeout counts from its answer.
 func TestAPIPlanOutlastsTheWriteTimeout(t *testing.T) {
-	en := &fakeEngine{planWait: 300 * time.Millisecond}
-	ts := newTestServerLogin(t, &fakeStore{}, en, "", nil, "", nil, func(o *Options) { o.WriteTimeout = 100 * time.Millisecond })
-	srv := httptest.NewUnstartedServer(ts.h)
-	srv.Config.WriteTimeout = 100 * time.Millisecond
-	srv.Start()
-	t.Cleanup(srv.Close)
+	const timeout = 100 * time.Millisecond
+	en := &fakeEngine{planWait: 3 * timeout}
+	ts := newTestServerLogin(t, &fakeStore{}, en, "", nil, "", nil, func(o *Options) { o.WriteTimeout = timeout })
+	tok := apiToken(t, ts, "ci", time.Time{})
 
-	req, _ := http.NewRequest("POST", srv.URL+"/api/plan", strings.NewReader(planBody(t, apiPlanRequest{Repository: "default", Commit: planSHA})))
-	req.Header.Set("Authorization", "Bearer "+apiToken(t, ts, "ci", time.Time{}))
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("the plan was cut: %v", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Errorf("status %d, want 200", resp.StatusCode)
+	overBothProtocols(t, ts.h, timeout, func(t *testing.T, url string, c *http.Client) *http.Response {
+		req, _ := http.NewRequest("POST", url+"/api/plan", strings.NewReader(planBody(t, apiPlanRequest{Repository: "default", Commit: planSHA})))
+		req.Header.Set("Authorization", "Bearer "+tok)
+		resp, err := c.Do(req)
+		if err != nil {
+			t.Fatalf("the plan was cut: %v", err)
+		}
+		return resp
+	})
+}
+
+// overBothProtocols serves h on a real server with this write timeout, over
+// HTTP/1.1 and over HTTP/2, which enforce it differently, and checks that the
+// response do gets is a 200 read to its end.
+func overBothProtocols(t *testing.T, h http.Handler, timeout time.Duration, do func(t *testing.T, url string, c *http.Client) *http.Response) {
+	t.Helper()
+	for _, major := range []int{1, 2} {
+		t.Run(fmt.Sprintf("HTTP/%d", major), func(t *testing.T) {
+			srv := httptest.NewUnstartedServer(h)
+			srv.Config.WriteTimeout = timeout
+			if major == 2 {
+				srv.EnableHTTP2 = true
+				srv.StartTLS()
+			} else {
+				srv.Start()
+			}
+			t.Cleanup(srv.Close)
+
+			resp := do(t, srv.URL, srv.Client())
+			defer resp.Body.Close()
+			if resp.ProtoMajor != major {
+				t.Fatalf("served over %s, want HTTP/%d", resp.Proto, major)
+			}
+			if resp.StatusCode != http.StatusOK {
+				t.Errorf("status %d, want 200", resp.StatusCode)
+			}
+			if _, err := io.Copy(io.Discard, resp.Body); err != nil {
+				t.Errorf("the body was cut: %v", err)
+			}
+		})
 	}
 }
 
