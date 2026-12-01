@@ -4,6 +4,29 @@ What changes in each release of Nops, newest first. Before upgrading, read
 [Upgrading](docs/running-nops.md#upgrading). Release candidates are on the
 [GitHub releases](https://github.com/music-gang/nops/releases) only.
 
+## v0.17.1
+
+### Fixes
+
+- `engine`: a job with a `poststop` task no longer fails its deployment at
+  the apply timeout when it has no Nomad deployment and is healthy once it
+  runs, as a `batch` job with `nops_healthy = "running"`. Since v0.17.0 the
+  `poststop` task, which waits for the others to end, kept its allocation
+  from counting as running ([healthy](docs/architecture.md#healthy),
+  [#354](https://github.com/music-gang/nops/pull/354)).
+- `redact`: the plan diff hides every option of an artifact except `ref`,
+  `rev`, `depth`, `archive`, `checksum` and `filename`. The private key of a
+  repository cloned over SSH showed on the dashboard, in the API, and to a
+  token that may only plan. A diff saved before the upgrade is redacted too
+  when shown, but a key that reached one is in the backups: rotate it
+  ([secret redaction](docs/dashboard.md#secret-redaction),
+  [#353](https://github.com/music-gang/nops/pull/353)).
+- `web`: over HTTP/2, with the `tls` block, a plan that waits longer than
+  `write_timeout` before its answer, or a backup of a database that takes
+  that long to copy, no longer fails with `stream error: INTERNAL_ERROR`
+  ([listen](docs/configuration.md#listen),
+  [#355](https://github.com/music-gang/nops/pull/355)).
+
 ## v0.17.0
 
 ### Features
