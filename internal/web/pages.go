@@ -16,6 +16,7 @@ import (
 	"github.com/music-gang/nops/internal/engine"
 	"github.com/music-gang/nops/internal/meta"
 	"github.com/music-gang/nops/internal/nomadx"
+	"github.com/music-gang/nops/internal/redact"
 	"github.com/music-gang/nops/internal/store"
 )
 
@@ -301,7 +302,12 @@ func (s *server) deploymentView(w http.ResponseWriter, r *http.Request, id, noti
 	if !ok {
 		return deploymentDetailData{}, false
 	}
-	diff, err := nomadx.ParseDiff(d.PlanDiff)
+	stored, err := redact.Stored(d.PlanDiff)
+	if err != nil {
+		s.serverError(w, r, "parse deployment diff", err)
+		return deploymentDetailData{}, false
+	}
+	diff, err := nomadx.ParseDiff(stored)
 	if err != nil {
 		s.serverError(w, r, "parse deployment diff", err)
 		return deploymentDetailData{}, false

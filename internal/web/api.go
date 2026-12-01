@@ -13,6 +13,7 @@ import (
 	"github.com/music-gang/nops/internal/acl"
 	"github.com/music-gang/nops/internal/engine"
 	"github.com/music-gang/nops/internal/meta"
+	"github.com/music-gang/nops/internal/redact"
 	"github.com/music-gang/nops/internal/store"
 )
 
@@ -450,12 +451,13 @@ func (s *server) apiGetDeployment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	detail := apiDeploymentDetail{apiDeployment: deploymentOf(d), Events: []apiEvent{}, HookRuns: []apiHookRun{}}
-	if d.PlanDiff != "" {
-		if !json.Valid([]byte(d.PlanDiff)) {
-			s.apiServerError(w, r, "read the deployment diff", errors.New("the plan diff is not JSON"))
-			return
-		}
-		detail.Diff = json.RawMessage(d.PlanDiff)
+	stored, err := redact.Stored(d.PlanDiff)
+	if err != nil {
+		s.apiServerError(w, r, "read the deployment diff", err)
+		return
+	}
+	if stored != "" {
+		detail.Diff = json.RawMessage(stored)
 	}
 	events, err := s.store.Events(r.Context(), id)
 	if err != nil {
