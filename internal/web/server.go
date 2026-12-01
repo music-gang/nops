@@ -185,8 +185,9 @@ type Options struct {
 	BasePath string
 
 	// WriteTimeout is the server's write timeout (the listen block of
-	// -config). A backup download moves its write deadline forward by it at
-	// each block it writes. Zero leaves the deadline alone.
+	// -config). A plan and a backup lift it while they wait before their
+	// first byte, and a backup download moves its write deadline forward by
+	// it at each block it writes. Zero leaves the deadline alone.
 	WriteTimeout time.Duration
 
 	Log *slog.Logger
@@ -215,7 +216,7 @@ type server struct {
 	version   string
 	metrics   http.Handler // nil: no /metrics
 	basePath  string
-	writeWait time.Duration // the server's write timeout; 0: a backup leaves the deadline alone
+	writeWait time.Duration // the server's write timeout; 0: a plan or a backup leaves the deadline alone
 	log       *slog.Logger
 	tmpl      *template.Template
 	static    fs.FS
