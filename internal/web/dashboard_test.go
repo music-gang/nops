@@ -842,6 +842,30 @@ func TestDeploymentPage(t *testing.T) {
 	mustContain(t, page, `<input type="hidden" name="spec_hash" value="spec-hash-1">`)
 }
 
+// A diff saved before a redaction rule existed is shown, on the page and in the
+// API, with the rules of today.
+func TestStoredDiffIsShownRedacted(t *testing.T) {
+	d := sampleDeployment()
+	d.PlanDiff = diffJSON(t, &api.JobDiff{Type: "Edited", TaskGroups: []*api.TaskGroupDiff{{
+		Type: "Edited", Name: "g",
+		Tasks: []*api.TaskDiff{{Type: "Edited", Name: "t",
+			Objects: []*api.ObjectDiff{{Type: "Edited", Name: "Artifact", Fields: []*api.FieldDiff{
+				{Type: "Edited", Name: "GetterOptions[sshkey]", Old: "old-ssh-key", New: "new-ssh-key"}}}}}},
+	}}})
+	ts := newTestServer(t, &fakeStore{deployment: d}, &fakeEngine{}, "")
+
+	page := ts.get("/deployments/d1")
+	mustContain(t, page, "GetterOptions[sshkey]")
+	mustNotContain(t, page, "old-ssh-key", "new-ssh-key")
+	rec := ts.api("GET", "/api/deployments/d1", apiToken(t, ts, "alice", time.Time{}), "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body)
+	}
+	if body := rec.Body.String(); strings.Contains(body, "old-ssh-key") || strings.Contains(body, "new-ssh-key") {
+		t.Errorf("the API shows the key of a stored diff: %s", body)
+	}
+}
+
 func TestDeploymentPageShortensLongHashes(t *testing.T) {
 	d := sampleDeployment()
 	d.SpecHash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"

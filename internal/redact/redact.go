@@ -32,6 +32,12 @@ var secretWords = []string{
 // e.g. an artifact source "https://user:token@host/repo".
 var urlCredentials = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://)[^/@\s:]+:[^/@\s]+@`)
 
+// harmlessGetterOptions are the artifact options that say what is fetched:
+// every other option is redacted, one Nomad adds later too.
+var harmlessGetterOptions = map[string]bool{
+	"ref": true, "rev": true, "depth": true, "archive": true, "checksum": true, "filename": true,
+}
+
 // Diff returns the JSON of a redacted copy of d; d is not modified. The field
 // names and the change types stay, so a reviewer sees which secret changed
 // and how, but not its value. A nil diff gives "null".
@@ -41,6 +47,21 @@ func Diff(d *api.JobDiff) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("redact plan diff: %w", err)
 	}
+	return redactJSON(raw)
+}
+
+// Stored redacts again a diff that Diff returned, with the rules of today: a
+// diff saved before a rule existed is shown without the secret it covers. An
+// empty diff stays empty.
+func Stored(raw string) (string, error) {
+	if raw == "" {
+		return "", nil
+	}
+	out, err := redactJSON([]byte(raw))
+	return string(out), err
+}
+
+func redactJSON(raw []byte) ([]byte, error) {
 	var c *api.JobDiff
 	if err := json.Unmarshal(raw, &c); err != nil {
 		return nil, fmt.Errorf("redact plan diff: %w", err)
@@ -102,12 +123,22 @@ func fields(fs []*api.FieldDiff, all bool) {
 }
 
 // secretField reports whether a field holds a secret: an environment
-// variable, a template body, an artifact header, or a secret-looking name.
+// variable, a template body, an artifact header, an artifact option that is
+// not harmless, or a secret-looking name.
 func secretField(name string) bool {
 	return strings.HasPrefix(name, "Env[") ||
 		name == "EmbeddedTmpl" ||
 		strings.HasPrefix(name, "GetterHeaders[") ||
+		secretGetterOption(name) ||
 		secretName(name)
+}
+
+func secretGetterOption(name string) bool {
+	opt, ok := strings.CutPrefix(name, "GetterOptions[")
+	if !ok {
+		return false
+	}
+	return !harmlessGetterOptions[strings.TrimSuffix(opt, "]")]
 }
 
 func secretName(name string) bool {

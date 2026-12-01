@@ -78,6 +78,9 @@ func TestDiffRules(t *testing.T) {
 		{"env var with a harmless name", nil, "Env[LOG_LEVEL]", "info", "debug", Marker, Marker},
 		{"template body", []string{"Template"}, "EmbeddedTmpl", "PASS=a", "PASS=b", Marker, Marker},
 		{"artifact header", []string{"Artifact"}, "GetterHeaders[X-Custom]", "a", "b", Marker, Marker},
+		{"artifact ssh key", []string{"Artifact"}, "GetterOptions[sshkey]", "a", "b", Marker, Marker},
+		{"artifact aws key id", []string{"Artifact"}, "GetterOptions[aws_access_key_id]", "a", "b", Marker, Marker},
+		{"artifact option nobody knows", []string{"Artifact"}, "GetterOptions[new]", "a", "b", Marker, Marker},
 		{"check header", []string{"Service", "Check", "Header"}, "X-Custom[0]", "a", "b", Marker, Marker},
 		{"password in meta", nil, "Meta[db_password]", "a", "b", Marker, Marker},
 		{"token", nil, "Meta[api_token]", "a", "b", Marker, Marker},
@@ -109,6 +112,9 @@ func TestDiffRules(t *testing.T) {
 		{"plain meta", nil, "Meta[owner]", "a", "b", "a", "b"},
 		{"template destination", []string{"Template"}, "DestPath", "local/a", "local/b", "local/a", "local/b"},
 		{"not an env var", nil, "Environment", "a", "b", "a", "b"},
+		{"artifact ref", []string{"Artifact"}, "GetterOptions[ref]", "v1", "v2", "v1", "v2"},
+		{"artifact depth", []string{"Artifact"}, "GetterOptions[depth]", "1", "2", "1", "2"},
+		{"artifact checksum", []string{"Artifact"}, "GetterOptions[checksum]", "sha256:a", "sha256:b", "sha256:a", "sha256:b"},
 		// Known limit: a secret inside a value under a harmless name is not
 		// detected. Secrets belong in env or templates.
 		{"secret in args", []string{"Config"}, "args[0]", "--db-password=a", "--db-password=b", "--db-password=a", "--db-password=b"},
