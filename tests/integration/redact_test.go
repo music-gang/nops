@@ -68,6 +68,7 @@ job %[1]q {
         }
         options {
           ref = "%[2]s-getter-opt"
+          sshkey = "%[2]s-getter-sshkey"
         }
       }
     }
@@ -103,7 +104,7 @@ func TestRedactRealPlan(t *testing.T) {
 	}
 	s := string(out)
 	for _, v := range []string{"old", "new"} {
-		for _, secret := range []string{"meta-token", "check-header", "docker-password", "user", "env-secret", "env-plain", "template-body", "artifact-header"} {
+		for _, secret := range []string{"meta-token", "check-header", "docker-password", "user", "env-secret", "env-plain", "template-body", "artifact-header", "getter-sshkey"} {
 			if strings.Contains(s, v+"-"+secret) {
 				t.Errorf("secret %s-%s reached the redacted diff", v, secret)
 			}
