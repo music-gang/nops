@@ -278,7 +278,7 @@
   </section>
   {{else with .Retry}}
   <section class="flash flash--warn flash--action">
-    <div><strong>This deployment can be retried.</strong> {{if .Rerun}}The job is already live as git says: a retry registers nothing, it waits for the job to be healthy and runs the post-hooks again.{{else}}A retry starts a new deployment of the same spec.{{end}}</div>
+    <div><strong>This deployment can be retried.</strong> {{if .Rerun}}The job is already live as git says: a retry registers nothing, it waits for the job to be healthy and runs the post-hooks again. It doesn&rsquo;t restart a rollout that failed in Nomad: push a new spec, or revert the job in Nomad and retry.{{else}}A retry starts a new deployment of the same spec.{{end}}</div>
     <form method="post" action="{{.Path}}">
       <button type="submit" class="btn btn--sm">Retry</button>
     </form>
@@ -360,8 +360,8 @@
   {{end}}
   {{with .Deployment}}
   <div class="box__body nomad-deployment">
-    <p><strong>Nomad deployment</strong> {{if $.DeploymentsURL}}<a class="mono" href="{{$.DeploymentsURL}}" target="_blank" rel="noopener noreferrer" title="{{.ID}}: open the job's deployments in Nomad">{{.ShortID}}</a>{{else}}<span class="mono" title="{{.ID}}">{{.ShortID}}</span>{{end}} <span class="pill {{nomadClass .Status}}">{{.Status}}</span> <span class="muted">{{.Description}}</span></p>
-    {{if $.Tracked}}<p class="muted">This is the one this deployment waits on.</p>{{else if $.Another}}<p class="muted">Not the one tracking this deployment&rsquo;s apply: the job&rsquo;s latest Nomad deployment is another (someone changed the job since, or Nomad started one of its own).</p>{{end}}
+    <p><strong>Nomad deployment</strong> {{if $.DeploymentsURL}}<a class="mono" href="{{$.DeploymentsURL}}" target="_blank" rel="noopener noreferrer" title="{{.ID}}: open the job's deployments in Nomad">{{.ShortID}}</a>{{else}}<span class="mono" title="{{.ID}}">{{.ShortID}}</span>{{end}} <span class="pill {{nomadClass .Status}}">{{.Status}}</span> <span class="muted">of version {{.JobVersion}}. {{.Description}}</span></p>
+    {{if $.Tracked}}<p class="muted">This is the one this deployment waits on.</p>{{else if $.Another}}<p class="muted">Not the one tracking this deployment&rsquo;s apply: the job&rsquo;s latest Nomad deployment is another (someone changed the job since, Nomad started one of its own, or it garbage collected the one of this apply).</p>{{end}}
     {{if .Groups}}
     <table class="table">
       <thead><tr><th>Group</th><th>Healthy</th><th>Unhealthy</th><th>Canaries</th><th>Promoted</th><th>Progress deadline</th></tr></thead>

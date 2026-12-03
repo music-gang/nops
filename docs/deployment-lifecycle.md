@@ -41,7 +41,10 @@ deployment again while nothing changed: the job is **blocked**. A new commit
 unblocks it. So does a person's **retry** from the dashboard: the next
 deployment then follows the policy as usual, and can fail and block again.
 If the live job already matches git, a retry only waits for it to be healthy
-and runs the post-hooks again.
+and runs the post-hooks again. That doesn't restart a rollout that failed in
+Nomad: push a new spec, or revert the job in Nomad and retry. With
+`auto_revert`, Nomad reverts the job itself when it has a stable version to go
+back to.
 
 A deployment that failed after its register stays blocked even if the live
 job changes, so Nomad's `auto_revert` can't cause an apply and revert loop.
