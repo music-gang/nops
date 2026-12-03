@@ -382,6 +382,7 @@ func (e *Engine) stepRegister(ctx context.Context, log *slog.Logger, d *store.De
 	}
 
 	var evalID string
+	registered := false
 	if liveIndex == d.CASIndex {
 		plan, err := e.nomad.Plan(ctx, job)
 		if err != nil {
@@ -408,7 +409,7 @@ func (e *Engine) stepRegister(ctx context.Context, log *slog.Logger, d *store.De
 				e.registerRetry(ctx, log, d, err)
 				return
 			}
-			evalID = res.EvalID
+			evalID, registered = res.EvalID, true
 			if res.Warnings != "" {
 				log.WarnContext(ctx, "nomad warnings on the register", "warnings", res.Warnings)
 			}
@@ -461,7 +462,11 @@ func (e *Engine) stepRegister(ctx context.Context, log *slog.Logger, d *store.De
 		log.ErrorContext(ctx, "record applied index", "error", err)
 		return
 	}
-	log.InfoContext(ctx, "apply registered", "applied_index", appliedIndex)
+	msg := "apply registered"
+	if !registered {
+		msg = "nothing to register: waiting for the live job to be healthy"
+	}
+	log.InfoContext(ctx, msg, "applied_index", appliedIndex)
 }
 
 // nextVersion gives job the version after the live one. Nomad reads a register
@@ -684,7 +689,11 @@ func (e *Engine) applyHealth(ctx context.Context, log *slog.Logger, d *store.Dep
 		case api.DeploymentStatusSuccessful:
 			return e.perNodeHealthy(ctx, d)
 		case api.DeploymentStatusFailed, api.DeploymentStatusCancelled:
-			return healthFailed, fmt.Sprintf("nomad deployment %s: %s", dep.Status, dep.StatusDescription), nil
+			reason := fmt.Sprintf("nomad deployment %s: %s", dep.Status, dep.StatusDescription)
+			if Rerun(d) && dep.Status == api.DeploymentStatusFailed {
+				reason += ". A failed Nomad deployment doesn't restart: " + restartAdvice
+			}
+			return healthFailed, reason, nil
 		case api.DeploymentStatusRunning:
 			job, err := parseJobSpec(d)
 			if err != nil {
@@ -729,13 +738,11 @@ func (e *Engine) applyHealth(ctx context.Context, log *slog.Logger, d *store.Dep
 	if err != nil {
 		return healthWaiting, "", err
 	}
-	var ours []nomadx.Alloc
-	for _, a := range allocs {
-		if a.JobVersion >= version {
-			ours = append(ours, a)
-		}
-	}
+	ours := allocsOf(live, allocs, version)
 	if len(ours) == 0 {
+		if Rerun(d) {
+			return e.unplacedRerun(ctx, d, live, version)
+		}
 		return healthWaiting, "", nil // scheduling not done yet
 	}
 	evals, err := e.nomad.Evaluations(ctx, d.Namespace, d.JobID)
@@ -812,6 +819,54 @@ func (e *Engine) applyHealth(ctx context.Context, log *slog.Logger, d *store.Dep
 		reason += ", but " + evals.NoRoom
 	}
 	return healthHealthy, reason, nil
+}
+
+// restartAdvice is how a person gets a rollout that failed in Nomad to start
+// again: a retry registers nothing while the failed version is the live job.
+const restartAdvice = "push a new spec, or revert the job in Nomad and retry"
+
+// allocsOf are the allocations of the live job that count for the health of
+// version: the ones placed for it or for a scale after it. One that Nomad
+// stopped counts only for a job that runs to completion: for any other,
+// complete then says that it no longer serves, like the canary of a failed
+// rollout, which can outlive its Nomad deployment.
+func allocsOf(live *api.Job, allocs []nomadx.Alloc, version uint64) []nomadx.Alloc {
+	var out []nomadx.Alloc
+	for _, a := range allocs {
+		stopped := a.ClientStatus == "complete" &&
+			(a.DesiredStatus == api.AllocDesiredStatusStop || a.DesiredStatus == api.AllocDesiredStatusEvict)
+		if a.JobVersion < version || (stopped && !runsToCompletion(live)) {
+			continue
+		}
+		out = append(out, a)
+	}
+	return out
+}
+
+// unplacedRerun is the health of a rerun with no allocation of its version. It
+// registered nothing, so no evaluation of its own is on the way: unless one is
+// pending or blocked, nothing will place the version. The allocations are read
+// again after the evaluations, which may have placed them since the first read.
+func (e *Engine) unplacedRerun(ctx context.Context, d *store.Deployment, live *api.Job, version uint64) (health, string, error) {
+	evals, err := e.nomad.Evaluations(ctx, d.Namespace, d.JobID)
+	if err != nil {
+		return healthWaiting, "", err
+	}
+	if evals.Pending || evals.Blocked {
+		return healthWaiting, evals.NoRoom, nil
+	}
+	allocs, err := e.nomad.Allocations(ctx, d.Namespace, d.JobID)
+	if err != nil {
+		return healthWaiting, "", err
+	}
+	if len(allocsOf(live, allocs, version)) > 0 {
+		return healthWaiting, "", nil
+	}
+	advice := restartAdvice
+	if runsToCompletion(live) {
+		advice = "push a new spec" // a revert would run the earlier version again
+	}
+	return healthFailed, "Nomad has no allocation of this version and no evaluation to place one: " + advice, nil
 }
 
 // runningSince is since when every task of an allocation that has not

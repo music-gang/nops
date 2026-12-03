@@ -1273,7 +1273,7 @@ func TestDeploymentPageOffersARetryWithoutABlock(t *testing.T) {
 		retryable:    map[string]bool{"d1": true},
 	}
 	page := newTestServer(t, st, en, "").get("/deployments/d1")
-	mustContain(t, page, "This deployment can be retried.", "a retry registers nothing", `action="/deployments/d1/retry"`, "Retry</button>")
+	mustContain(t, page, "This deployment can be retried.", "a retry registers nothing", "revert the job in Nomad and retry", `action="/deployments/d1/retry"`, "Retry</button>")
 	mustNotContain(t, page, "blocks its job")
 
 	// With drift, the retry is a new deployment of the spec.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 
 	"github.com/music-gang/nops/internal/gitwatch"
 	"github.com/music-gang/nops/internal/hooks"
+	"github.com/music-gang/nops/internal/nomadx"
 	"github.com/music-gang/nops/internal/store"
 )
 
@@ -600,4 +602,190 @@ type failingCreate struct{ Store }
 
 func (failingCreate) CreateDeployment(context.Context, *store.Deployment) error {
 	return errors.New("disk on fire")
+}
+
+// -- a retry of a rollout that failed in Nomad ----------------------------------
+
+// rerunOfAFailedRollout brings job web to a rollout that failed in Nomad and
+// stayed live, retries it, and returns the retry once its register step found
+// nothing to register: waiting for health, as Nomad has nothing left of the
+// failed version (garbage collected). A test puts back what it needs.
+func rerunOfAFailedRollout(t *testing.T, h *harness, jobType string) *store.Deployment {
+	t.Helper()
+	j := managed("web", "auto", nil, taskGroup("g", 1, false))
+	j.Type = &jobType
+	h.nomad.setFile("web-v1", j)
+	h.nomad.setDrift("web", &api.JobDiff{Type: "Edited", ID: "web"})
+	h.snap.set("c1", gitwatch.File{Path: "web.nomad.hcl", Content: "web-v1"})
+	h.detect()
+	d := h.active("web")
+	h.step(d)           // detected -> applying
+	h.step(h.get(d.ID)) // register
+	h.nomad.setDeployment("web", failedRollout(h.get(d.ID).AppliedIndex))
+	h.step(h.get(d.ID))
+	failed := h.get(d.ID)
+	if failed.State != store.StateFailed || failed.AppliedIndex == 0 {
+		t.Fatalf("setup: %+v, want failed after the register", failed)
+	}
+	if strings.Contains(failed.Error, "push a new spec") {
+		t.Fatalf("setup: the first failure already reads as a retry's: %q", failed.Error)
+	}
+	h.nomad.setDrift("web", &api.JobDiff{Type: "None", ID: "web"})
+	h.detect()
+
+	next, err := h.retryOf(failed.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.nomad.setDeployment("web", nil)
+	h.step(h.get(next)) // detected -> applying
+	h.step(h.get(next)) // the register step: nothing to register
+	rerun := h.get(next)
+	if !Rerun(rerun) || rerun.State != store.StateApplying || rerun.AppliedIndex != failed.AppliedIndex || len(h.nomad.registerCalls) != 1 {
+		t.Fatalf("setup: %+v after %d registers, want a rerun waiting for health after 1", rerun, len(h.nomad.registerCalls))
+	}
+	return rerun
+}
+
+// failedRollout is the Nomad deployment of a rollout that failed at index.
+func failedRollout(index uint64) *api.Deployment {
+	return &api.Deployment{ID: "dep-1", JobModifyIndex: index, Status: api.DeploymentStatusFailed, StatusDescription: "Failed due to progress deadline"}
+}
+
+func TestARetryOfAFailedRolloutSaysWhatToDo(t *testing.T) {
+	h := newHarness(t)
+	rerun := rerunOfAFailedRollout(t, h, "service")
+	h.nomad.setDeployment("web", failedRollout(rerun.AppliedIndex))
+
+	h.step(rerun)
+
+	got := h.get(rerun.ID)
+	if got.State != store.StateFailed {
+		t.Fatalf("state = %s, want failed", got.State)
+	}
+	for _, want := range []string{"Failed due to progress deadline", "push a new spec, or revert the job in Nomad and retry"} {
+		if !strings.Contains(got.Error, want) {
+			t.Errorf("error = %q, want it to say %q", got.Error, want)
+		}
+	}
+
+	// The revert brings the drift back. The job stays blocked until a person
+	// retries: nothing applies the failed spec again on its own.
+	live, err := deepCopyJob(h.nomad.live["web"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	index := *live.JobModifyIndex + 5
+	live.JobModifyIndex = &index
+	h.nomad.setLive(live)
+	h.nomad.setDrift("web", &api.JobDiff{Type: "Edited", ID: "web"})
+	h.detect()
+	if obs := h.observation(); obs.BlockedBy != rerun.ID {
+		t.Fatalf("after a revert: observation = %+v, want blocked by %s", obs, rerun.ID)
+	}
+	next, err := h.retryOf(rerun.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.step(h.get(next))
+	h.step(h.get(next))
+	if len(h.nomad.registerCalls) != 2 {
+		t.Errorf("Register calls = %d, want 2: the retry after a revert registers", len(h.nomad.registerCalls))
+	}
+}
+
+// Nomad can drop the failed deployment before the canary it stopped: that
+// allocation says complete, and the previous version still serves.
+func TestACanaryNomadStoppedIsNotHealthy(t *testing.T) {
+	stopped := nomadx.Alloc{ID: "a1", JobVersion: 1, ClientStatus: "complete", DesiredStatus: "stop", Canary: true}
+	previous := nomadx.Alloc{ID: "a0", JobVersion: 0, ClientStatus: "running", DesiredStatus: "run", Tasks: runningFrom(runningLongAgo)}
+
+	h := newHarness(t)
+	rerun := rerunOfAFailedRollout(t, h, "service")
+	h.nomad.setAllocs("web", stopped, previous)
+
+	h.step(rerun)
+
+	if got := h.get(rerun.ID); got.State != store.StateFailed || !strings.Contains(got.Error, "no allocation") {
+		t.Fatalf("state = %s (%q), want failed for having no allocation", got.State, got.Error)
+	}
+}
+
+// A retry of a version Nomad has nothing left of fails at once, unless an
+// evaluation may still place it.
+func TestARetryWithNothingPlacedFailsOnlyWithNoEvaluationLeft(t *testing.T) {
+	for name, tt := range map[string]struct {
+		jobType string
+		evals   nomadx.Evaluations
+		want    store.State
+		advice  string
+	}{
+		"service, none":    {"service", nomadx.Evaluations{}, store.StateFailed, "push a new spec, or revert the job in Nomad and retry"},
+		"batch, none":      {"batch", nomadx.Evaluations{}, store.StateFailed, "push a new spec"},
+		"service, pending": {"service", nomadx.Evaluations{Pending: true}, store.StateApplying, ""},
+		"service, blocked": {"service", nomadx.Evaluations{Blocked: true}, store.StateApplying, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			rerun := rerunOfAFailedRollout(t, h, tt.jobType)
+			h.nomad.evals["web"] = tt.evals
+
+			h.step(rerun)
+
+			got := h.get(rerun.ID)
+			if got.State != tt.want || !strings.HasSuffix(got.Error, tt.advice) {
+				t.Errorf("state = %s (%q), want %s ending with %q", got.State, got.Error, tt.want, tt.advice)
+			}
+		})
+	}
+}
+
+// Nomad may place the version between the read of the allocations and the one
+// of the evaluations: no evaluation is left because it did its work.
+func TestARetryPlacedBetweenTheTwoReadsWaits(t *testing.T) {
+	h := newHarness(t)
+	rerun := rerunOfAFailedRollout(t, h, "service")
+	h.engine.nomad = placingNomad{h.nomad}
+
+	h.step(rerun)
+
+	if got := h.get(rerun.ID); got.State != store.StateApplying {
+		t.Fatalf("state = %s (%q), want still applying", got.State, got.Error)
+	}
+}
+
+// placingNomad places an allocation of version 1 as its evaluations are read.
+type placingNomad struct{ *fakeNomad }
+
+func (p placingNomad) Evaluations(ctx context.Context, ns, jobID string) (nomadx.Evaluations, error) {
+	p.setAllocs(jobID, nomadx.Alloc{ID: "a1", JobVersion: 1, ClientStatus: "pending", DesiredStatus: "run"})
+	return p.fakeNomad.Evaluations(ctx, ns, jobID)
+}
+
+// A first apply with nothing placed yet still waits: Nomad may have yet to
+// show the evaluation of its register.
+func TestAFirstApplyWithNothingPlacedWaits(t *testing.T) {
+	h := newHarness(t)
+	job := managed("web", "auto", nil, taskGroup("g", 1, false))
+	d := h.applyingWithIndex("web", job, 9)
+	h.liveApplied("web", job, 9, 3)
+
+	h.step(d)
+
+	if got := h.get(d.ID); got.State != store.StateApplying {
+		t.Fatalf("state = %s (%q), want still applying", got.State, got.Error)
+	}
+}
+
+func TestOnlyARegisterIsLoggedAsOne(t *testing.T) {
+	h := newHarness(t)
+	buf := h.jsonLog()
+	rerunOfAFailedRollout(t, h, "service")
+
+	if n := strings.Count(buf.String(), `"msg":"apply registered"`); n != 1 {
+		t.Errorf("%d \"apply registered\" lines, want 1: the retry registered nothing:\n%s", n, buf)
+	}
+	if !strings.Contains(buf.String(), `"msg":"nothing to register: waiting for the live job to be healthy"`) {
+		t.Errorf("the log doesn't say that the retry registers nothing:\n%s", buf)
+	}
 }
