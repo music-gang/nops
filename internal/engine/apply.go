@@ -691,7 +691,7 @@ func (e *Engine) applyHealth(ctx context.Context, log *slog.Logger, d *store.Dep
 		case api.DeploymentStatusFailed, api.DeploymentStatusCancelled:
 			reason := fmt.Sprintf("nomad deployment %s: %s", dep.Status, dep.StatusDescription)
 			if Rerun(d) && dep.Status == api.DeploymentStatusFailed {
-				reason += ". Nomad doesn't restart a failed rollout: " + restartAdvice
+				reason += ". A failed Nomad deployment doesn't restart: " + restartAdvice
 			}
 			return healthFailed, reason, nil
 		case api.DeploymentStatusRunning:

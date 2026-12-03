@@ -278,7 +278,7 @@
   </section>
   {{else with .Retry}}
   <section class="flash flash--warn flash--action">
-    <div><strong>This deployment can be retried.</strong> {{if .Rerun}}The job is already live as git says: a retry registers nothing, it waits for the job to be healthy and runs the post-hooks again. It doesn&rsquo;t restart a rollout that failed in Nomad: push a new spec, or revert the job in Nomad and retry.{{else}}A retry starts a new deployment of the same spec.{{end}}</div>
+    <div><strong>This deployment can be retried.</strong> {{if .Rerun}}The job is already live as git says: a retry registers nothing, it waits for the job to be healthy and runs the post-hooks again. It doesn&rsquo;t restart a failed Nomad deployment: push a new spec, or revert the job in Nomad and retry.{{else}}A retry starts a new deployment of the same spec.{{end}}</div>
     <form method="post" action="{{.Path}}">
       <button type="submit" class="btn btn--sm">Retry</button>
     </form>
