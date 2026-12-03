@@ -85,6 +85,7 @@ type groupView struct {
 type nomadDeploymentView struct {
 	ID, Status, Description string
 	JobModifyIndex          uint64
+	JobVersion              uint64 // the job version it rolls out
 	Groups                  []deploymentGroupView
 }
 
@@ -245,7 +246,7 @@ func (s *server) readNomad(ctx context.Context, namespace, jobID string) nomadVi
 	}
 
 	if dep != nil {
-		dv := &nomadDeploymentView{ID: dep.ID, Status: dep.Status, Description: dep.StatusDescription, JobModifyIndex: dep.JobModifyIndex}
+		dv := &nomadDeploymentView{ID: dep.ID, Status: dep.Status, Description: dep.StatusDescription, JobModifyIndex: dep.JobModifyIndex, JobVersion: dep.JobVersion}
 		names := make([]string, 0, len(dep.TaskGroups))
 		for name := range dep.TaskGroups {
 			names = append(names, name)

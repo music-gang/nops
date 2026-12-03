@@ -3,6 +3,8 @@
 package integration
 
 import (
+	"context"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -259,4 +261,147 @@ func TestE2ERetryAfterAFailedPostHook(t *testing.T) {
 	}
 	e.dash.waitBody(t, "/deployments/"+d1.ID, "/deployments/"+d2.ID)
 	e.dash.waitBody(t, "/deployments/"+d2.ID, "Retry of")
+}
+
+// gatedRolloutHCL is a managed service under policy auto with one canary that
+// promotes itself. Its task starts only once the file gate exists: without it
+// the rollout of a new version fails at its progress deadline. tag is what a
+// commit changes between versions.
+func gatedRolloutHCL(id, tag, gate string, autoRevert bool) string {
+	return fmt.Sprintf(`
+job %q {
+  type = "service"
+  meta {
+    nops_managed = "true"
+    nops_policy  = "auto"
+  }
+  update {
+    max_parallel      = 1
+    canary            = 1
+    auto_promote      = true
+    auto_revert       = %t
+    min_healthy_time  = "1s"
+    healthy_deadline  = "4s"
+    progress_deadline = "5s"
+  }
+  group "g" {
+    count = 1
+    task "wait" {
+      driver = "raw_exec"
+      lifecycle {
+        hook = "prestart"
+      }
+      config {
+        command = "/bin/sh"
+        args    = ["-c", "while [ ! -f %s ]; do sleep 0.2; done"]
+      }
+    }
+    task "t" {
+      driver = "raw_exec"
+      env {
+        TAG = %q
+      }
+      config {
+        command = "/bin/sh"
+        args    = ["-c", "sleep 600"]
+      }
+    }
+  }
+}`, id, autoRevert, gate, tag)
+}
+
+// failRollout deploys v1 of a gatedRolloutHCL job, then v2 with the gate
+// closed, and opens the gate again: the cause is fixed, outside git. It returns
+// the failed deployment of v2.
+func failRollout(t *testing.T, e *e2eEnv, jobID string, autoRevert bool) *store.Deployment {
+	t.Helper()
+	gate := filepath.Join(t.TempDir(), "gate")
+	open := func() {
+		if err := os.WriteFile(gate, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	open()
+	e.repo.commit(t, "job "+jobID+" v1", map[string]string{file(jobID): gatedRolloutHCL(jobID, "v1", gate, autoRevert)})
+	d1 := e.waitNew(jobID, "", store.StateCompleted)
+
+	if err := os.Remove(gate); err != nil {
+		t.Fatal(err)
+	}
+	e.repo.commit(t, "job "+jobID+" v2", map[string]string{file(jobID): gatedRolloutHCL(jobID, "v2", gate, autoRevert)})
+	d2 := e.waitNew(jobID, d1.ID, store.StateFailed)
+	open()
+	return d2
+}
+
+// retryAndWait retries a deployment and waits for the new one to reach want.
+func (e *e2eEnv) retryAndWait(jobID, id string, want store.State) *store.Deployment {
+	e.t.Helper()
+	if status := e.dash.retry(e.t, id); status != http.StatusSeeOther {
+		e.t.Fatalf("retry of %s: status %d, want 303", id, status)
+	}
+	return e.waitNew(jobID, id, want)
+}
+
+// A rollout that failed in Nomad stays the live job, and a retry can't restart
+// it: it fails at once and says what to do, whether Nomad still has the failed
+// deployment or has garbage collected it. After a revert it starts a new one.
+func TestE2ERetryOfAFailedRollout(t *testing.T) {
+	// Well past e2eWait: a retry that waits for the timeout fails the test.
+	e := newE2E(t, nopsConfig(t, `apply_timeout = "5m"`+"\n"))
+	jobID := uniqueID(t, e.raw, "rollout")
+	const advice = "push a new spec, or revert the job in Nomad and retry"
+
+	d2 := failRollout(t, e, jobID, false)
+	index := e.liveIndex(jobID)
+	d3 := e.retryAndWait(jobID, d2.ID, store.StateFailed)
+	if !strings.Contains(d3.Error, "nomad deployment failed") || !strings.Contains(d3.Error, advice) {
+		t.Errorf("error with the failed Nomad deployment there = %q, want its status and the advice", d3.Error)
+	}
+
+	deadline := time.Now().Add(e2eWait)
+	for {
+		if err := e.raw.System().GarbageCollect(); err != nil {
+			t.Fatal(err)
+		}
+		dep, err := e.nomad.LatestDeployment(context.Background(), "default", jobID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if dep == nil || dep.JobModifyIndex != index {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("Nomad still has the failed deployment %s after a garbage collection", dep.ID)
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	d4 := e.retryAndWait(jobID, d3.ID, store.StateFailed)
+	if !strings.Contains(d4.Error, "no allocation of this version") || !strings.Contains(d4.Error, advice) {
+		t.Errorf("error with nothing left in Nomad = %q, want it to say so and the advice", d4.Error)
+	}
+	if got := e.liveIndex(jobID); got != index {
+		t.Errorf("job index = %d, want %d: a retry registered something", got, index)
+	}
+
+	if _, _, err := e.raw.Jobs().Revert(jobID, 0, nil, nil, "", ""); err != nil {
+		t.Fatalf("revert: %v", err)
+	}
+	e.dash.waitBody(t, "/jobs/default/"+jobID, "Blocked.")
+	e.retryAndWait(jobID, d4.ID, store.StateCompleted)
+}
+
+// With auto_revert the drift comes back by itself: the job stays blocked, with
+// no apply and revert loop, and a retry starts a new rollout.
+func TestE2ERetryAfterAnAutoRevert(t *testing.T) {
+	e := newE2E(t)
+	jobID := uniqueID(t, e.raw, "autorevert")
+
+	d2 := failRollout(t, e, jobID, true)
+	e.dash.waitBody(t, "/jobs/default/"+jobID, "Blocked.")
+	time.Sleep(time.Second)
+	if got := e.deploymentsOf(jobID); got != 2 {
+		t.Fatalf("%d deployments for %s, want 2 (blocked, no loop)", got, jobID)
+	}
+	e.retryAndWait(jobID, d2.ID, store.StateCompleted)
 }

@@ -113,8 +113,19 @@ func TestDeploymentPageShowsTheNomadDeploymentItWaitsOn(t *testing.T) {
 	other.dep.JobModifyIndex = 12
 	ts = newTestServerWithNomad(t, st, &fakeEngine{}, "", other)
 	page := ts.get("/deployments/d1")
-	mustContain(t, page, "Not the one tracking this deployment")
+	mustContain(t, page, "Not the one tracking this deployment", "garbage collected")
 	mustNotContain(t, page, "This is the one this deployment waits on.")
+}
+
+// The latest Nomad deployment can be of a version before the live one, when
+// Nomad has garbage collected the live version's: the panel says which it is of.
+func TestNomadPanelShowsTheVersionOfTheNomadDeployment(t *testing.T) {
+	nom := canaryNomad()
+	nom.dep.JobVersion, nom.dep.Status = 3, "successful"
+	ts := newTestServerWithNomad(t, &fakeStore{deployment: applyingDeployment(), byJob: []*store.Deployment{applyingDeployment()}}, &fakeEngine{}, "", nom)
+	for _, path := range []string{"/jobs/default/web", "/deployments/d1"} {
+		mustContain(t, ts.get(path), "service, version 4", "of version 3")
+	}
 }
 
 // The panel is for a deployment that is applying, and for one whose Nomad the
