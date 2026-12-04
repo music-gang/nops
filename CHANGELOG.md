@@ -4,6 +4,19 @@ What changes in each release of Nops, newest first. Before upgrading, read
 [Upgrading](docs/running-nops.md#upgrading). Release candidates are on the
 [GitHub releases](https://github.com/music-gang/nops/releases) only.
 
+## v0.17.2
+
+### Fixes
+
+- `engine`: a retry after a Nomad deployment that failed without
+  `auto_revert` fails at once when nothing of the job is placed or about to
+  be. It no longer waits for the whole apply timeout, or ends completed on a
+  canary that Nomad stopped, with the previous version still in service. A
+  retry doesn't restart a failed Nomad deployment: its error and the
+  dashboard say to push a new spec, or revert the job in Nomad and retry
+  ([not retrying an unchanged failure](docs/deployment-lifecycle.md#not-retrying-an-unchanged-failure),
+  [#359](https://github.com/music-gang/nops/pull/359)).
+
 ## v0.17.1
 
 ### Fixes
