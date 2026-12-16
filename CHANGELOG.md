@@ -4,6 +4,18 @@ What changes in each release of Nops, newest first. Before upgrading, read
 [Upgrading](docs/running-nops.md#upgrading). Release candidates are on the
 [GitHub releases](https://github.com/music-gang/nops/releases) only.
 
+## v0.17.3
+
+### Other changes
+
+- Built with Go 1.27.5, which fixes vulnerabilities in `net/http`,
+  `encoding/json` and `mime/multipart`, with the dependencies updated
+  ([#366](https://github.com/music-gang/nops/pull/366),
+  [#362](https://github.com/music-gang/nops/pull/362),
+  [#363](https://github.com/music-gang/nops/pull/363),
+  [#364](https://github.com/music-gang/nops/pull/364),
+  [#365](https://github.com/music-gang/nops/pull/365)).
+
 ## v0.17.2
 
 ### Fixes
