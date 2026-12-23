@@ -4,7 +4,7 @@ go 1.27.5
 
 require (
 	github.com/coreos/go-oidc/v3 v3.22.0
-	github.com/go-git/go-git/v5 v5.19.4
+	github.com/go-git/go-git/v5 v5.19.5
 	github.com/go-jose/go-jose/v4 v4.1.9
 	github.com/gorilla/securecookie v1.1.2
 	github.com/hashicorp/cronexpr v1.1.3
