@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -22,15 +23,7 @@ import (
 
 const repo = "https://git.example.com/ops/jobs.git"
 
-// authEnv is what a valid configuration needs: the -config file with the auth
-// block and a repository, and the public URL. envOf adds it under every test
-// environment, unless the test sets (or blanks) the variable itself. TestMain
-// sets NOPS_CONFIG.
-var authEnv = map[string]string{
-	"NOPS_PUBLIC_URL": "https://nops.example.com",
-}
-
-// baseConfig is the -config file of authEnv: authBlock and defaultRepo.
+// baseConfig is a valid -config file: authBlock and defaultRepo.
 // authSecretFile holds the client secret.
 var baseConfig, authSecretFile string
 
@@ -80,7 +73,6 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	authEnv["NOPS_CONFIG"] = baseConfig
 	code := m.Run()
 	os.RemoveAll(dir)
 	os.Exit(code)
@@ -93,17 +85,14 @@ func writeConfig(t *testing.T, content string) string {
 	return writeFile(t, "nops.hcl", authBlock()+content)
 }
 
-func envOf(m map[string]string) func(string) string {
-	return func(k string) string {
-		if v, ok := m[k]; ok {
-			return v
-		}
-		return authEnv[k]
-	}
+// loadBase is Load with what a valid configuration needs, baseConfig and a
+// public URL, before args: a flag args repeats wins.
+func loadBase(args []string, env map[string]string) (*Config, error) {
+	base := []string{"-config", baseConfig, "-public-url", "https://nops.example.com"}
+	return Load(append(base, args...), envOf(env), io.Discard)
 }
 
-// rawEnvOf is an environment with nothing added, for the tests of what is required.
-func rawEnvOf(m map[string]string) func(string) string {
+func envOf(m map[string]string) func(string) string {
 	return func(k string) string { return m[k] }
 }
 
@@ -117,7 +106,7 @@ func writeFile(t *testing.T, name, content string) string {
 }
 
 func TestLoadDefaults(t *testing.T) {
-	c, err := Load(nil, envOf(nil), io.Discard)
+	c, err := loadBase(nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,7 +135,6 @@ func TestLoadDefaults(t *testing.T) {
 		SyncWindowLocation: time.UTC,
 		LogLevel:           slog.LevelInfo,
 	}
-	c.DeprecatedVariables = nil // envOf sets two: TestLoadDeprecatedVariables
 	if !reflect.DeepEqual(c, want) {
 		t.Errorf("defaults:\n got %+v\nwant %+v", c, want)
 	}
@@ -155,29 +143,17 @@ func TestLoadDefaults(t *testing.T) {
 func TestLoadPrecedence(t *testing.T) {
 	withAddr := writeConfig(t, defaultRepo+"listen {\n  addr = \"127.0.0.1:7000\"\n}\n")
 	tests := []struct {
-		name   string
-		config string // "" is baseConfig, with no address
-		args   []string
-		env    map[string]string
-		want   string
+		name string
+		args []string
+		want string
 	}{
-		{"default", "", nil, nil, ":8080"},
-		{"file over default", withAddr, nil, nil, "127.0.0.1:7000"},
-		{"env over file", withAddr, nil, map[string]string{"NOPS_LISTEN_ADDR": ":9000"}, ":9000"},
-		{"flag over env", withAddr, []string{"-listen-addr", ":9100"}, map[string]string{"NOPS_LISTEN_ADDR": ":9000"}, ":9100"},
-		{"empty env is unset", withAddr, nil, map[string]string{"NOPS_LISTEN_ADDR": ""}, "127.0.0.1:7000"},
-		{"flag over invalid env", "", []string{"-listen-addr=:9100"}, map[string]string{"NOPS_LISTEN_ADDR": "nope"}, ":9100"},
+		{"default", nil, ":8080"},
+		{"file over default", []string{"-config", withAddr}, "127.0.0.1:7000"},
+		{"flag over file", []string{"-config", withAddr, "-listen-addr", ":9100"}, ":9100"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			env := map[string]string{}
-			for k, v := range tt.env {
-				env[k] = v
-			}
-			if tt.config != "" {
-				env["NOPS_CONFIG"] = tt.config
-			}
-			c, err := Load(tt.args, envOf(env), io.Discard)
+			c, err := loadBase(tt.args, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -189,14 +165,13 @@ func TestLoadPrecedence(t *testing.T) {
 
 	// An invalid addr the flag overrides is not read.
 	bad := writeConfig(t, defaultRepo+"listen {\n  addr = \"8080\"\n}\n")
-	if _, err := Load([]string{"-config", bad, "-listen-addr", ":9100"}, envOf(nil), io.Discard); err != nil {
+	if _, err := loadBase([]string{"-config", bad, "-listen-addr", ":9100"}, nil); err != nil {
 		t.Errorf("addr overridden by the flag: %v", err)
 	}
 }
 
-// TestLoadEveryOption sets every option once through its flag and once
-// through its variable, so a typo in a set function or in the env name
-// shows up.
+// TestLoadEveryOption sets every option through its flag, so a typo in a set
+// function shows up.
 func TestLoadEveryOption(t *testing.T) {
 	appsTok := writeFile(t, "apps-token", "apps-secret\n")
 	bootstrap := secret.New()
@@ -258,31 +233,19 @@ acl {
 		t.Fatalf("test covers %d options, the table has %d", len(values), len(options))
 	}
 	var args []string
-	env := map[string]string{}
 	for _, o := range options {
 		v, ok := values[o.name]
 		if !ok {
 			t.Fatalf("no test value for option %s", o.name)
 		}
 		args = append(args, "-"+o.name+"="+v)
-		env[o.env()] = v
 	}
-	// rawEnvOf, not envOf: every option is set explicitly above, the point of
-	// this test.
-	for name, run := range map[string]func() (*Config, error){
-		"flags": func() (*Config, error) { return Load(args, rawEnvOf(nil), io.Discard) },
-		"env":   func() (*Config, error) { return Load(nil, rawEnvOf(env), io.Discard) },
-	} {
-		t.Run(name, func(t *testing.T) {
-			c, err := run()
-			if err != nil {
-				t.Fatal(err)
-			}
-			c.DeprecatedVariables = nil // TestLoadDeprecatedVariables
-			if !reflect.DeepEqual(c, &want) {
-				t.Errorf("\n got %+v\nwant %+v", c, &want)
-			}
-		})
+	c, err := Load(args, envOf(nil), io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(c, &want) {
+		t.Errorf("\n got %+v\nwant %+v", c, &want)
 	}
 }
 
@@ -308,36 +271,9 @@ func TestLoadInvalid(t *testing.T) {
 		{"log-level", "verbose", "unknown name"},
 	}
 	for _, tt := range tests {
-		var o option
-		for _, oo := range options {
-			if oo.name == tt.option {
-				o = oo
-			}
-		}
-		if o.name == "" {
-			t.Fatalf("unknown option %s", tt.option)
-		}
 		t.Run(tt.option+"="+tt.value, func(t *testing.T) {
-			base := map[string]string{}
-
-			// Through the flag: the error names the flag.
-			_, err := Load([]string{"-" + o.name + "=" + tt.value}, envOf(base), io.Discard)
-			checkErr(t, err, "flag -"+o.name+": ", tt.want)
-
-			// Through the variable: the error names the variable. An empty
-			// variable is unset, so only a required option without a default
-			// fails that way.
-			env := map[string]string{}
-			env[o.env()] = tt.value
-			_, err = Load(nil, envOf(env), io.Discard)
-			switch {
-			case tt.value != "":
-				checkErr(t, err, o.env()+": ", tt.want)
-			case o.def == "" && tt.want == "required":
-				checkErr(t, err, "-"+o.name+" / "+o.env()+": ", tt.want)
-			case err != nil:
-				t.Errorf("empty %s should fall back to the default, got %v", o.env(), err)
-			}
+			_, err := loadBase([]string{"-" + tt.option + "=" + tt.value}, nil)
+			checkErr(t, err, "flag -"+tt.option+": ", tt.want)
 		})
 	}
 }
@@ -371,7 +307,7 @@ func TestLoadPublicURLDefault(t *testing.T) {
 			if tt.listenAddr != "" {
 				args = append(args, "-listen-addr", tt.listenAddr)
 			}
-			c, err := Load(args, rawEnvOf(nil), io.Discard)
+			c, err := Load(args, envOf(nil), io.Discard)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -382,7 +318,7 @@ func TestLoadPublicURLDefault(t *testing.T) {
 	}
 
 	// An explicit -public-url always wins, whatever -listen-addr is.
-	c, err := Load(loginArgs("-listen-addr", "0.0.0.0:9090", "-public-url", "https://nops.example.com"), rawEnvOf(nil), io.Discard)
+	c, err := Load(loginArgs("-listen-addr", "0.0.0.0:9090", "-public-url", "https://nops.example.com"), envOf(nil), io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -409,7 +345,7 @@ func TestLoadBasePath(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.publicURL, func(t *testing.T) {
-			c, err := Load(args(tt.publicURL), rawEnvOf(nil), io.Discard)
+			c, err := Load(args(tt.publicURL), envOf(nil), io.Discard)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -420,7 +356,7 @@ func TestLoadBasePath(t *testing.T) {
 	}
 
 	// No -public-url at all: the derived default has no path either.
-	c, err := Load([]string{"-config", baseConfig}, rawEnvOf(nil), io.Discard)
+	c, err := Load([]string{"-config", baseConfig}, envOf(nil), io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -451,7 +387,7 @@ func TestLoadRepositoryURLs(t *testing.T) {
 		"uppercase https, token": `url = "HTTPS://git.example.com/jobs.git"` + "\n" + `token_file = "` + tok + `"`,
 	} {
 		file := writeConfig(t, "repository \"apps\" {\n"+body+"\n}\n")
-		if _, err := Load([]string{"-config", file}, envOf(nil), io.Discard); err != nil {
+		if _, err := loadBase([]string{"-config", file}, nil); err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
@@ -474,7 +410,7 @@ func TestLoadRemovedOptions(t *testing.T) {
 		}
 		var args []string
 		set(env, &args)
-		_, err := Load(args, envOf(env), io.Discard)
+		_, err := loadBase(args, env)
 		if err == nil || !strings.Contains(err.Error(), name) || !strings.Contains(err.Error(), "was removed") || !strings.Contains(err.Error(), "binding rules") {
 			t.Errorf("%s: err = %v, want it removed, with what replaces it", name, err)
 		}
@@ -494,7 +430,7 @@ func TestLoadRemovedOptions(t *testing.T) {
 		}
 		var args []string
 		set(env, &args)
-		_, err := Load(args, envOf(env), io.Discard)
+		_, err := loadBase(args, env)
 		if err == nil || !strings.Contains(err.Error(), name) || !strings.Contains(err.Error(), "was removed") || !strings.Contains(err.Error(), "metrics capability") {
 			t.Errorf("%s: err = %v, want it removed, with what replaces it", name, err)
 		}
@@ -503,7 +439,7 @@ func TestLoadRemovedOptions(t *testing.T) {
 }
 
 func TestLoadReportsEveryError(t *testing.T) {
-	_, err := Load([]string{"-config", writeConfig(t, `apply_timeout = "0s"`+"\n"), "-listen-addr=8080", "-log-level=loud"}, envOf(nil), io.Discard)
+	_, err := loadBase([]string{"-config", writeConfig(t, `apply_timeout = "0s"`+"\n"), "-listen-addr=8080", "-log-level=loud"}, nil)
 	if err == nil {
 		t.Fatal("no error")
 	}
@@ -515,15 +451,15 @@ func TestLoadReportsEveryError(t *testing.T) {
 }
 
 func TestLoadArguments(t *testing.T) {
-	env := envOf(map[string]string{})
+	env := envOf(nil)
 
 	var out strings.Builder
 	if _, err := Load([]string{"-h"}, env, &out); !errors.Is(err, flag.ErrHelp) {
 		t.Errorf("-h: err = %v, want flag.ErrHelp", err)
 	}
 	for _, o := range options {
-		if !strings.Contains(out.String(), "-"+o.name+", "+o.env()) {
-			t.Errorf("usage does not list -%s with %s", o.name, o.env())
+		if !strings.Contains(out.String(), "\n  -"+o.name) {
+			t.Errorf("usage does not list -%s", o.name)
 		}
 	}
 
@@ -540,7 +476,7 @@ func TestLoadArguments(t *testing.T) {
 // flag package reads it; -h prints the usage without the quotes.
 func TestFlagsThatTakeAFileQuoteIt(t *testing.T) {
 	var out strings.Builder
-	if _, err := Load([]string{"-h"}, rawEnvOf(nil), &out); !errors.Is(err, flag.ErrHelp) {
+	if _, err := Load([]string{"-h"}, envOf(nil), &out); !errors.Is(err, flag.ErrHelp) {
 		t.Fatalf("-h: err = %v, want flag.ErrHelp", err)
 	}
 	if strings.Contains(out.String(), "`") {
@@ -558,25 +494,30 @@ func TestFlagsThatTakeAFileQuoteIt(t *testing.T) {
 // The server's flags are those of "nops serve": -version belongs to the root
 // command, so Load does not know it, and the usage says how to start it.
 func TestLoadIsTheServeCommand(t *testing.T) {
-	if _, err := Load([]string{"-version"}, rawEnvOf(nil), io.Discard); err == nil || !strings.Contains(err.Error(), "not defined") {
+	if _, err := Load([]string{"-version"}, envOf(nil), io.Discard); err == nil || !strings.Contains(err.Error(), "not defined") {
 		t.Errorf("-version: err = %v, want an undefined flag", err)
 	}
 	var out strings.Builder
-	_, _ = Load([]string{"-h"}, rawEnvOf(nil), &out)
+	_, _ = Load([]string{"-h"}, envOf(nil), &out)
 	if !strings.HasPrefix(out.String(), "Usage: nops serve [flags]") {
 		t.Errorf("usage starts %q, want it to name nops serve", out.String())
 	}
 }
 
-// TestNoOptionTakesAClientVariable keeps the client's variables to the client:
-// the server reads each flag as NOPS_<FLAG>, so a flag named like one of them
-// would be set by the environment of whoever runs the client.
-func TestNoOptionTakesAClientVariable(t *testing.T) {
-	for _, o := range options {
-		for _, v := range cli.Variables {
-			if o.env() == v {
-				t.Errorf("option -%s reads %s, which the client reads too", o.name, o.env())
-			}
+// TestNoRemovedVariableIsTheClients keeps the client's variables to the
+// client: the server refuses a variable that was removed, so one the client
+// reads would stop the server in the shell of whoever runs the client.
+func TestNoRemovedVariableIsTheClients(t *testing.T) {
+	var removed []string
+	for _, v := range removedVariables {
+		removed = append(removed, v.name)
+	}
+	for _, o := range removedOptions {
+		removed = append(removed, o.env(), o.valueEnv)
+	}
+	for _, v := range cli.Variables {
+		if slices.Contains(removed, v) {
+			t.Errorf("%s was removed from the server, and the client reads it", v)
 		}
 	}
 }
@@ -584,32 +525,13 @@ func TestNoOptionTakesAClientVariable(t *testing.T) {
 func TestOptionsTable(t *testing.T) {
 	seen := make(map[string]bool)
 	for _, o := range options {
-		if o.name == "" || o.usage == "" || o.set == nil || o.replacedBy == "" {
+		if o.name == "" || o.usage == "" || o.set == nil {
 			t.Errorf("option %+v is incomplete", o)
 		}
 		if seen[o.name] {
 			t.Errorf("option %s is declared twice", o.name)
 		}
 		seen[o.name] = true
-		if !strings.HasPrefix(o.env(), "NOPS_") || strings.Contains(o.env(), "-") {
-			t.Errorf("option %s has env %s", o.name, o.env())
-		}
-	}
-}
-
-// TestDocsListEveryOption keeps docs/configuration.md aligned with the table.
-func TestDocsListEveryOption(t *testing.T) {
-	b, err := os.ReadFile("../../docs/configuration.md")
-	if err != nil {
-		t.Fatal(err)
-	}
-	doc := string(b)
-	for _, o := range options {
-		for _, s := range []string{"`-" + o.name + "`", "`" + o.env() + "`"} {
-			if !strings.Contains(doc, s) {
-				t.Errorf("docs/configuration.md does not mention %s", s)
-			}
-		}
 	}
 }
 
@@ -621,7 +543,7 @@ func TestNomadIgnoresNomadEnv(t *testing.T) {
 	t.Setenv("NOMAD_CACERT", "/leak/ca.pem")
 	t.Setenv("NOMAD_SKIP_VERIFY", "true")
 
-	c, err := Load(nil, envOf(nil), io.Discard)
+	c, err := loadBase(nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -684,8 +606,8 @@ func TestGitPath(t *testing.T) {
 }
 
 // docOptionRow matches a row of the option tables of docs/configuration.md:
-// | `-flag` | `NOPS_FLAG` | default | meaning |
-var docOptionRow = regexp.MustCompile("^\\| `-([a-z0-9-]+)` \\| `(NOPS_[A-Z0-9_]+)` \\| ([^|]*?) \\|")
+// | `-flag` | default | meaning |
+var docOptionRow = regexp.MustCompile("^\\| `-([a-z0-9-]+)` \\| ([^|]*?) \\|")
 
 // docDefault reads the default cell of an option row: a value in backticks is
 // the default itself; "none", "**required**" (with or without "none,") and
@@ -707,8 +629,8 @@ func docDefault(cell string) (string, bool) {
 
 // TestDocTablesMatchTheOptions checks the option tables of
 // docs/configuration.md against the options table, in both directions: every
-// option has a row, every row is an option, and the variable and the default
-// of a row are the option's. (Which options are required is not checked: it
+// option has a row, every row is an option, and the default of a row is the
+// option's. (Which options are required is not checked: it
 // depends on the other options, see check().)
 func TestDocTablesMatchTheOptions(t *testing.T) {
 	b, err := os.ReadFile("../../docs/configuration.md")
@@ -725,7 +647,7 @@ func TestDocTablesMatchTheOptions(t *testing.T) {
 		if m == nil {
 			continue
 		}
-		name, env, cell := m[1], m[2], m[3]
+		name, cell := m[1], m[2]
 		o, ok := byName[name]
 		switch {
 		case !ok:
@@ -735,9 +657,6 @@ func TestDocTablesMatchTheOptions(t *testing.T) {
 			t.Errorf("docs/configuration.md documents -%s twice", name)
 		}
 		documented[name] = true
-		if env != o.env() {
-			t.Errorf("docs/configuration.md gives -%s the variable %s, the option has %s", name, env, o.env())
-		}
 		def, ok := docDefault(cell)
 		if !ok {
 			t.Errorf("docs/configuration.md: the default of -%s (%q) is not a value in backticks, \"none\", \"**required**\" or \"derived from ...\"", name, cell)
@@ -756,14 +675,14 @@ func TestDocTablesMatchTheOptions(t *testing.T) {
 // names a zone, and what is named is an IANA zone that Load resolves, so a
 // typo stops the start rather than shifting every window.
 func TestLoadSyncWindowTimeZone(t *testing.T) {
-	c, err := Load(nil, envOf(nil), io.Discard)
+	c, err := loadBase(nil, nil)
 	if err != nil || c.SyncWindowLocation != time.UTC {
 		t.Fatalf("default = %v, %v, want UTC", c.SyncWindowLocation, err)
 	}
 	if _, err := time.LoadLocation("Europe/Rome"); err != nil {
 		t.Skipf("no tz database: %v", err)
 	}
-	c, err = Load([]string{"-config", writeConfig(t, defaultRepo+`sync_window_time_zone = "Europe/Rome"`+"\n")}, envOf(nil), io.Discard)
+	c, err = loadBase([]string{"-config", writeConfig(t, defaultRepo+`sync_window_time_zone = "Europe/Rome"`+"\n")}, nil)
 	if err != nil || c.SyncWindowLocation.String() != "Europe/Rome" {
 		t.Errorf("sync_window_time_zone Europe/Rome = %v, %v", c.SyncWindowLocation, err)
 	}
@@ -785,7 +704,7 @@ repository "default" {
   url = "https://git.example.com/ops/jobs.git"
 }
 `)
-	c, err := Load([]string{"-config", file}, envOf(nil), io.Discard)
+	c, err := loadBase([]string{"-config", file}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -813,7 +732,7 @@ repository "infra" {
   url = "https://git.example.com/ops/infra.git"
 }
 `)
-	c, err := Load([]string{"-config", file}, envOf(nil), io.Discard)
+	c, err := loadBase([]string{"-config", file}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -835,41 +754,39 @@ func TestLoadRepositoriesInvalid(t *testing.T) {
 	tests := []struct {
 		name string
 		file string // "" for no -config
-		args []string
-		env  map[string]string
 		want string
 	}{
-		{"no -config", "", nil, map[string]string{"NOPS_CONFIG": ""}, "a repository block in -config is required"},
-		{"no repository", " ", nil, nil, "a repository block in -config is required"},
-		{"a name twice", apps + apps, nil, nil, `repository "apps" is declared twice`},
-		{"a bad name", block("my apps", `url = "https://git.example.com/x.git"`), nil, nil, "the name may hold only letters, digits, - and _"},
-		{"no url", block("apps", `branch = "main"`), nil, nil, `Missing required argument`},
-		{"an empty url", block("apps", `url = ""`), nil, nil, `repository "apps": url: required`},
-		{"an empty branch", block("apps", `url = "https://git.example.com/x.git"`+"\n"+`branch = ""`), nil, nil, `repository "apps": branch: required`},
-		{"a path outside", block("apps", `url = "https://git.example.com/x.git"`+"\n"+`path = "../x"`), nil, nil, `repository "apps": path: "../x" must be a relative path`},
-		{"a missing token file", block("apps", `url = "https://git.example.com/x.git"`+"\n"+`token_file = "`+filepath.Join(dir, "missing")+`"`), nil, nil, `repository "apps": token_file: open`},
-		{"an empty token file", block("apps", `url = "https://git.example.com/x.git"`+"\n"+`token_file = "`+empty+`"`), nil, nil, `repository "apps": token_file: ` + empty + ` is empty`},
-		{"a token over http", block("apps", `url = "http://git.example.com/x.git"`+"\n"+`token_file = "`+tok+`"`), nil, nil, `a git token needs an https:// url in repository "apps"`},
-		{"a token without username", block("apps", `url = "https://git.example.com/x.git"`+"\n"+`username = ""`+"\n"+`token_file = "`+tok+`"`), nil, nil, `a git token needs a non-empty username in repository "apps"`},
-		{"an empty jobs", block("apps", `url = "https://git.example.com/x.git"`+"\n"+`jobs = []`), nil, nil, `repository "apps": jobs: is empty`},
-		{"a jobs entry without an ID", block("apps", `url = "https://git.example.com/x.git"`+"\n"+`jobs = ["default/"]`), nil, nil, `jobs: "default/" must be <namespace>/<job ID>`},
-		{"a jobs entry without a namespace", block("apps", `url = "https://git.example.com/x.git"`+"\n"+`jobs = ["/api"]`), nil, nil, `jobs: "/api" must be <namespace>/<job ID>`},
-		{"an empty jobs entry", block("apps", `url = "https://git.example.com/x.git"`+"\n"+`jobs = [""]`), nil, nil, `jobs: "" must be <namespace>/<job ID>`},
-		{"a malformed jobs pattern", block("apps", `url = "https://git.example.com/x.git"`+"\n"+`jobs = ["default/api-["]`), nil, nil, `jobs: "default/api-[": syntax error in pattern`},
-		{"a jobs namespace that is not managed", block("apps", `url = "https://git.example.com/x.git"`+"\n"+`jobs = ["labs/api"]`), nil, nil, `jobs: "labs/api" matches no managed namespace (default)`},
-		{"an unknown attribute", block("apps", `url = "https://git.example.com/x.git"`+"\n"+`token = "secret"`), nil, nil, "Unsupported argument"},
-		{"a timeout that is not a duration", block("apps", `url = "https://git.example.com/x.git"`+"\n"+`timeout = "soon"`), nil, nil, `repository "apps": timeout:`},
-		{"a zero timeout", block("apps", `url = "https://git.example.com/x.git"`+"\n"+`timeout = "0s"`), nil, nil, `repository "apps": timeout: duration "0s" must be positive`},
-		{"an unknown block", apps + "server {\n}\n", nil, nil, "Unsupported block type"},
-		{"not HCL", "repository {", nil, nil, "-config: "},
+		{"no -config", "", "a repository block in -config is required"},
+		{"no repository", " ", "a repository block in -config is required"},
+		{"a name twice", apps + apps, `repository "apps" is declared twice`},
+		{"a bad name", block("my apps", `url = "https://git.example.com/x.git"`), "the name may hold only letters, digits, - and _"},
+		{"no url", block("apps", `branch = "main"`), `Missing required argument`},
+		{"an empty url", block("apps", `url = ""`), `repository "apps": url: required`},
+		{"an empty branch", block("apps", `url = "https://git.example.com/x.git"`+"\n"+`branch = ""`), `repository "apps": branch: required`},
+		{"a path outside", block("apps", `url = "https://git.example.com/x.git"`+"\n"+`path = "../x"`), `repository "apps": path: "../x" must be a relative path`},
+		{"a missing token file", block("apps", `url = "https://git.example.com/x.git"`+"\n"+`token_file = "`+filepath.Join(dir, "missing")+`"`), `repository "apps": token_file: open`},
+		{"an empty token file", block("apps", `url = "https://git.example.com/x.git"`+"\n"+`token_file = "`+empty+`"`), `repository "apps": token_file: ` + empty + ` is empty`},
+		{"a token over http", block("apps", `url = "http://git.example.com/x.git"`+"\n"+`token_file = "`+tok+`"`), `a git token needs an https:// url in repository "apps"`},
+		{"a token without username", block("apps", `url = "https://git.example.com/x.git"`+"\n"+`username = ""`+"\n"+`token_file = "`+tok+`"`), `a git token needs a non-empty username in repository "apps"`},
+		{"an empty jobs", block("apps", `url = "https://git.example.com/x.git"`+"\n"+`jobs = []`), `repository "apps": jobs: is empty`},
+		{"a jobs entry without an ID", block("apps", `url = "https://git.example.com/x.git"`+"\n"+`jobs = ["default/"]`), `jobs: "default/" must be <namespace>/<job ID>`},
+		{"a jobs entry without a namespace", block("apps", `url = "https://git.example.com/x.git"`+"\n"+`jobs = ["/api"]`), `jobs: "/api" must be <namespace>/<job ID>`},
+		{"an empty jobs entry", block("apps", `url = "https://git.example.com/x.git"`+"\n"+`jobs = [""]`), `jobs: "" must be <namespace>/<job ID>`},
+		{"a malformed jobs pattern", block("apps", `url = "https://git.example.com/x.git"`+"\n"+`jobs = ["default/api-["]`), `jobs: "default/api-[": syntax error in pattern`},
+		{"a jobs namespace that is not managed", block("apps", `url = "https://git.example.com/x.git"`+"\n"+`jobs = ["labs/api"]`), `jobs: "labs/api" matches no managed namespace (default)`},
+		{"an unknown attribute", block("apps", `url = "https://git.example.com/x.git"`+"\n"+`token = "secret"`), "Unsupported argument"},
+		{"a timeout that is not a duration", block("apps", `url = "https://git.example.com/x.git"`+"\n"+`timeout = "soon"`), `repository "apps": timeout:`},
+		{"a zero timeout", block("apps", `url = "https://git.example.com/x.git"`+"\n"+`timeout = "0s"`), `repository "apps": timeout: duration "0s" must be positive`},
+		{"an unknown block", apps + "server {\n}\n", "Unsupported block type"},
+		{"not HCL", "repository {", "-config: "},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			args := tt.args
+			var args []string
 			if tt.file != "" {
-				args = append([]string{"-config", writeConfig(t, tt.file)}, args...)
+				args = []string{"-config", writeConfig(t, tt.file)}
 			}
-			_, err := Load(args, envOf(tt.env), io.Discard)
+			_, err := Load(args, envOf(nil), io.Discard)
 			if err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Errorf("err = %v, want one containing %q", err, tt.want)
 			}
@@ -888,7 +805,7 @@ listen {
   write_timeout       = "5m"
 }
 `)
-	c, err := Load([]string{"-config", file}, envOf(nil), io.Discard)
+	c, err := loadBase([]string{"-config", file}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -926,7 +843,7 @@ func TestLoadListenInvalid(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := Load([]string{"-config", writeConfig(t, tt.file)}, envOf(nil), io.Discard)
+			_, err := loadBase([]string{"-config", writeConfig(t, tt.file)}, nil)
 			if err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Errorf("err = %v, want one containing %q", err, tt.want)
 			}
@@ -935,7 +852,6 @@ func TestLoadListenInvalid(t *testing.T) {
 }
 
 func TestLoadListenTLS(t *testing.T) {
-	noPublicURL := envOf(map[string]string{"NOPS_PUBLIC_URL": ""}) // so the URL is derived
 	cert, key := writeFile(t, "nops.crt", "cert"), writeFile(t, "nops.key", "key")
 	file := writeConfig(t, `
 repository "apps" {
@@ -949,7 +865,7 @@ listen {
   }
 }
 `)
-	c, err := Load([]string{"-config", file, "-listen-addr", "127.0.0.1:9443"}, noPublicURL, io.Discard)
+	c, err := Load([]string{"-config", file, "-listen-addr", "127.0.0.1:9443"}, envOf(nil), io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -961,7 +877,7 @@ listen {
 	}
 
 	// Without the block, Nops serves plain HTTP and the URL says so.
-	plain, err := Load([]string{"-config", writeConfig(t, "repository \"apps\" {\n  url = \"https://git.example.com/ops/apps.git\"\n}\n")}, noPublicURL, io.Discard)
+	plain, err := Load([]string{"-config", writeConfig(t, "repository \"apps\" {\n  url = \"https://git.example.com/ops/apps.git\"\n}\n")}, envOf(nil), io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -992,7 +908,7 @@ nomad {
   timeout         = "2m"
 }
 `)
-	c, err := Load([]string{"-config", file}, envOf(nil), io.Discard)
+	c, err := loadBase([]string{"-config", file}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1031,7 +947,7 @@ nomad {
 	}
 }
 
-// The address of the nomad block yields to -nomad-addr and to its variable.
+// The address of the nomad block yields to -nomad-addr.
 func TestLoadNomadAddrPrecedence(t *testing.T) {
 	file := writeConfig(t, `
 repository "apps" {
@@ -1045,16 +961,14 @@ nomad {
 	tests := []struct {
 		name string
 		args []string
-		env  map[string]string
 		want string
 	}{
-		{"the file over the default", nil, nil, "http://from-file:4646"},
-		{"the variable over the file", nil, map[string]string{"NOPS_NOMAD_ADDR": "http://from-env:4646"}, "http://from-env:4646"},
-		{"the flag over the variable", []string{"-nomad-addr", "http://from-flag:4646"}, map[string]string{"NOPS_NOMAD_ADDR": "http://from-env:4646"}, "http://from-flag:4646"},
+		{"the file over the default", nil, "http://from-file:4646"},
+		{"the flag over the file", []string{"-nomad-addr", "http://from-flag:4646"}, "http://from-flag:4646"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			c, err := Load(append([]string{"-config", file}, tt.args...), envOf(tt.env), io.Discard)
+			c, err := loadBase(append([]string{"-config", file}, tt.args...), nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1066,7 +980,7 @@ nomad {
 
 	// An invalid addr the flag overrides is not read.
 	bad := writeConfig(t, defaultRepo+"nomad {\n  addr = \"nomad:4646\"\n}\n")
-	if _, err := Load([]string{"-config", bad, "-nomad-addr", "http://from-flag:4646"}, envOf(nil), io.Discard); err != nil {
+	if _, err := loadBase([]string{"-config", bad, "-nomad-addr", "http://from-flag:4646"}, nil); err != nil {
 		t.Errorf("addr overridden by the flag: %v", err)
 	}
 }
@@ -1107,7 +1021,7 @@ func TestLoadNomadInvalid(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := Load([]string{"-config", writeConfig(t, tt.file)}, envOf(nil), io.Discard)
+			_, err := loadBase([]string{"-config", writeConfig(t, tt.file)}, nil)
 			if err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Errorf("err = %v, want one containing %q", err, tt.want)
 			}
@@ -1147,7 +1061,7 @@ func TestLoadNomadOptionsRemoved(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := Load(tt.args, envOf(tt.env), io.Discard)
+			_, err := loadBase(tt.args, tt.env)
 			if err == nil || !strings.Contains(err.Error(), tt.name+" was removed") || !strings.Contains(err.Error(), tt.want) {
 				t.Errorf("err = %v, want %s removed, replaced by %s", err, tt.name, tt.want)
 			}
@@ -1197,7 +1111,7 @@ func TestLoadAuthFromTheFile(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			file := writeFile(t, "nops.hcl", authApps+tt.block+"\n")
-			c, err := Load([]string{"-config", file}, rawEnvOf(nil), io.Discard)
+			c, err := Load([]string{"-config", file}, envOf(nil), io.Discard)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1254,7 +1168,7 @@ client_secret_file = "`+secretFile+`"
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := Load([]string{"-config", writeFile(t, "nops.hcl", authApps+tt.file)}, rawEnvOf(nil), io.Discard)
+			_, err := Load([]string{"-config", writeFile(t, "nops.hcl", authApps+tt.file)}, envOf(nil), io.Discard)
 			if err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Errorf("err = %v, want one containing %q", err, tt.want)
 			}
@@ -1262,12 +1176,12 @@ client_secret_file = "`+secretFile+`"
 	}
 
 	// Without -config at all, the error says where the block goes.
-	_, err := Load(nil, rawEnvOf(nil), io.Discard)
+	_, err := Load(nil, envOf(nil), io.Discard)
 	if err == nil || !strings.Contains(err.Error(), "an auth block in -config is required") {
 		t.Errorf("no -config: err = %v, want the auth block required", err)
 	}
 	// A -config that cannot be read is reported once, not as a missing block.
-	_, err = Load([]string{"-config", writeFile(t, "bad.hcl", "auth {")}, rawEnvOf(nil), io.Discard)
+	_, err = Load([]string{"-config", writeFile(t, "bad.hcl", "auth {")}, envOf(nil), io.Discard)
 	if err == nil || strings.Contains(err.Error(), "an auth block in -config is required") {
 		t.Errorf("unreadable -config: err = %v, want only the parse error", err)
 	}
@@ -1286,16 +1200,16 @@ func TestLoadAuthOptionsRemoved(t *testing.T) {
 		{"users-file", "/secrets/users", "NOPS_USERS_FILE", `users_file in an auth block of type "basic"`},
 		{"groups-file", "/secrets/groups", "NOPS_GROUPS_FILE", `groups_file in an auth block of type "basic"`},
 	} {
-		_, err := Load([]string{"-" + tt.flag, tt.value}, envOf(nil), io.Discard)
+		_, err := loadBase([]string{"-" + tt.flag, tt.value}, nil)
 		if err == nil || !strings.Contains(err.Error(), "flag -"+tt.flag+" was removed: "+tt.want) {
 			t.Errorf("-%s: err = %v, want it removed for %q", tt.flag, err, tt.want)
 		}
-		_, err = Load(nil, envOf(map[string]string{tt.env: tt.value}), io.Discard)
+		_, err = loadBase(nil, map[string]string{tt.env: tt.value})
 		if err == nil || !strings.Contains(err.Error(), tt.env+" was removed: "+tt.want) {
 			t.Errorf("%s: err = %v, want it removed for %q", tt.env, err, tt.want)
 		}
 	}
-	_, err := Load(nil, envOf(map[string]string{"NOPS_OIDC_CLIENT_SECRET": "s3cret"}), io.Discard)
+	_, err := loadBase(nil, map[string]string{"NOPS_OIDC_CLIENT_SECRET": "s3cret"})
 	if err == nil || !strings.Contains(err.Error(), `NOPS_OIDC_CLIENT_SECRET was removed: client_secret_file in an auth block of type "oidc"`) {
 		t.Errorf("NOPS_OIDC_CLIENT_SECRET: err = %v, want it removed", err)
 	}
@@ -1348,7 +1262,7 @@ notify "gotify" {
   token_file = "`+gotifyTok+`"
 }
 `)
-	c, err := Load([]string{"-config", file}, envOf(nil), io.Discard)
+	c, err := loadBase([]string{"-config", file}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1365,7 +1279,7 @@ notify "gotify" {
 	}
 
 	// Without a block, no adapter is on.
-	c, err = Load(nil, envOf(nil), io.Discard)
+	c, err = loadBase(nil, nil)
 	if err != nil || len(c.Notify) != 0 {
 		t.Errorf("without a block: Notify = %v, %v", c.Notify, err)
 	}
@@ -1424,7 +1338,7 @@ timeout = "0s"`), `notify "slack": timeout: duration "0s" must be positive`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := Load([]string{"-config", writeConfig(t, apps+tt.file)}, envOf(nil), io.Discard)
+			_, err := loadBase([]string{"-config", writeConfig(t, apps+tt.file)}, nil)
 			if err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Errorf("err = %v, want one containing %q", err, tt.want)
 			}
@@ -1459,10 +1373,10 @@ func TestLoadNotifyOptionsRemoved(t *testing.T) {
 			if tt.valueEnv != "" {
 				vars = append(vars, tt.valueEnv)
 			}
-			_, err := Load([]string{"-" + tt.flag, "x"}, envOf(nil), io.Discard)
+			_, err := loadBase([]string{"-" + tt.flag, "x"}, nil)
 			errs := map[string]error{"flag -" + tt.flag: err}
 			for _, v := range vars {
-				_, errs[v] = Load(nil, envOf(map[string]string{v: "x"}), io.Discard)
+				_, errs[v] = loadBase(nil, map[string]string{v: "x"})
 			}
 			for source, err := range errs {
 				if err == nil || !strings.Contains(err.Error(), source+" was removed") || !strings.Contains(err.Error(), tt.want) {
@@ -1486,7 +1400,7 @@ acl {
   bootstrap_token_file = "`+boot+`"
 }
 `)
-	c, err := Load([]string{"-config", file}, envOf(nil), io.Discard)
+	c, err := loadBase([]string{"-config", file}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1499,7 +1413,7 @@ acl {
 		nil,
 		{"-config", writeConfig(t, defaultRepo+"acl {}\n")},
 	} {
-		c, err := Load(args, envOf(nil), io.Discard)
+		c, err := loadBase(args, nil)
 		if err != nil || c.ACL || c.ACLBootstrapToken != "" {
 			t.Errorf("%v: ACL = %v, token %q, %v; want it off", args, c != nil && c.ACL, c.ACLBootstrapToken, err)
 		}
@@ -1529,7 +1443,7 @@ bootstrap_token_file = "` + empty + `"`), "acl: bootstrap_token_file: " + empty 
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := Load([]string{"-config", writeConfig(t, defaultRepo+tt.file)}, envOf(nil), io.Discard)
+			_, err := loadBase([]string{"-config", writeConfig(t, defaultRepo+tt.file)}, nil)
 			if err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Errorf("err = %v, want one containing %q", err, tt.want)
 			}
@@ -1557,7 +1471,7 @@ func TestLoadACLOptionsRemoved(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := Load(tt.args, envOf(tt.env), io.Discard)
+			_, err := loadBase(tt.args, tt.env)
 			if err == nil || !strings.Contains(err.Error(), tt.name+" was removed") || !strings.Contains(err.Error(), tt.want) {
 				t.Errorf("err = %v, want %s removed, replaced by %s", err, tt.name, tt.want)
 			}
@@ -1586,10 +1500,10 @@ func TestLoadGitOptionsRemoved(t *testing.T) {
 			if tt.valueEnv != "" {
 				vars = append(vars, tt.valueEnv)
 			}
-			_, err := Load([]string{"-" + tt.flag, tt.value}, envOf(nil), io.Discard)
+			_, err := loadBase([]string{"-" + tt.flag, tt.value}, nil)
 			errs := map[string]error{"flag -" + tt.flag: err}
 			for _, v := range vars {
-				_, errs[v] = Load(nil, envOf(map[string]string{v: tt.value}), io.Discard)
+				_, errs[v] = loadBase(nil, map[string]string{v: tt.value})
 			}
 			for source, err := range errs {
 				if err == nil || !strings.Contains(err.Error(), source+" was removed: "+tt.want) || !strings.Contains(err.Error(), `name it "default"`) {
@@ -1615,7 +1529,7 @@ spec_retention        = "2160h"
 sync_window_time_zone = "UTC"
 webhook_secret_file   = "`+secretFile+`"
 `)
-	c, err := Load(nil, envOf(map[string]string{"NOPS_CONFIG": file, "NOPS_PUBLIC_URL": ""}), io.Discard)
+	c, err := Load([]string{"-config", file}, envOf(nil), io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1631,7 +1545,7 @@ webhook_secret_file   = "`+secretFile+`"
 // spec_retention = "0s" keeps the specs forever.
 func TestLoadSpecRetentionOff(t *testing.T) {
 	file := writeConfig(t, defaultRepo+`spec_retention = "0s"`+"\n")
-	c, err := Load([]string{"-config", file}, envOf(map[string]string{"NOPS_PUBLIC_URL": ""}), io.Discard)
+	c, err := Load([]string{"-config", file}, envOf(nil), io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1640,8 +1554,8 @@ func TestLoadSpecRetentionOff(t *testing.T) {
 	}
 }
 
-// The attributes of the flags that stay yield to the flag and to its
-// variable; an invalid one that the flag overrides is not read.
+// The attributes of the flags that stay yield to the flag; an invalid one that
+// the flag overrides is not read.
 func TestLoadTopLevelPrecedence(t *testing.T) {
 	file := writeConfig(t, defaultRepo+`
 log_level  = "warn"
@@ -1652,23 +1566,15 @@ public_url = "https://from-file.example.com"
 	tests := []struct {
 		name string
 		args []string
-		env  map[string]string
 		want [3]string
 	}{
-		{"the file over the default", nil, nil, [3]string{"WARN", "from-file.db", "https://from-file.example.com"}},
-		{"the variable over the file", nil, map[string]string{"NOPS_LOG_LEVEL": "error", "NOPS_DB_PATH": "from-env.db", "NOPS_PUBLIC_URL": "https://from-env.example.com"},
-			[3]string{"ERROR", "from-env.db", "https://from-env.example.com"}},
-		{"the flag over the variable", []string{"-log-level", "debug", "-db-path", "from-flag.db", "-public-url", "https://from-flag.example.com"},
-			map[string]string{"NOPS_LOG_LEVEL": "error", "NOPS_DB_PATH": "from-env.db", "NOPS_PUBLIC_URL": "https://from-env.example.com"},
+		{"the file over the default", nil, [3]string{"WARN", "from-file.db", "https://from-file.example.com"}},
+		{"the flag over the file", []string{"-log-level", "debug", "-db-path", "from-flag.db", "-public-url", "https://from-flag.example.com"},
 			[3]string{"DEBUG", "from-flag.db", "https://from-flag.example.com"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			env := map[string]string{"NOPS_CONFIG": file, "NOPS_PUBLIC_URL": ""}
-			for k, v := range tt.env {
-				env[k] = v
-			}
-			c, err := Load(tt.args, envOf(env), io.Discard)
+			c, err := Load(append([]string{"-config", file}, tt.args...), envOf(nil), io.Discard)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1683,41 +1589,43 @@ log_level  = "loud"
 db_path    = ""
 public_url = "nops.example.com"
 `)
-	if _, err := Load([]string{"-config", bad, "-log-level", "info", "-db-path", "nops.db", "-public-url", "https://nops.example.com"}, envOf(nil), io.Discard); err != nil {
+	if _, err := loadBase([]string{"-config", bad, "-log-level", "info", "-db-path", "nops.db", "-public-url", "https://nops.example.com"}, nil); err != nil {
 		t.Errorf("attributes overridden by the flags: %v", err)
 	}
 }
 
-// Every NOPS_* variable set is deprecated, also when its flag wins, and names
-// what replaces it.
-func TestLoadDeprecatedVariables(t *testing.T) {
-	file := writeConfig(t, defaultRepo)
-	env := map[string]string{
-		"NOPS_CONFIG": file, "NOPS_PUBLIC_URL": "https://nops.example.com", "NOPS_NOMAD_ADDR": "https://nomad.example.com:4646",
-		"NOPS_DB_PATH": "env.db", "NOPS_LISTEN_ADDR": ":9090", "NOPS_LOG_LEVEL": "warn",
-	}
-	c, err := Load([]string{"-db-path", "flag.db"}, rawEnvOf(env), io.Discard)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := []DeprecatedVariable{
-		{"NOPS_NOMAD_ADDR", "addr in the nomad block of -config (docs/configuration.md#nomad)"},
-		{"NOPS_CONFIG", "the -config flag"},
-		{"NOPS_DB_PATH", "db_path at the top level of -config (docs/configuration.md#storage-intervals-and-timeouts)"},
-		{"NOPS_LISTEN_ADDR", "addr in the listen block of -config (docs/configuration.md#listen)"},
-		{"NOPS_PUBLIC_URL", "public_url at the top level of -config (docs/configuration.md#dashboard)"},
-		{"NOPS_LOG_LEVEL", "log_level at the top level of -config (docs/configuration.md#storage-intervals-and-timeouts)"},
-	}
-	if !reflect.DeepEqual(c.DeprecatedVariables, want) {
-		t.Errorf("deprecated variables = %q, want %q", c.DeprecatedVariables, want)
+// The variables of the flags that stay stop Nops too, naming what replaces
+// each, also when the flag is set. An empty one counts as unset, and the
+// client's are not the server's.
+func TestLoadVariablesRemoved(t *testing.T) {
+	flags := []string{"-nomad-addr", "http://127.0.0.1:4646", "-db-path", "flag.db", "-listen-addr", ":9100", "-log-level", "info"}
+	for _, tt := range []struct{ name, value, want string }{
+		{"NOPS_NOMAD_ADDR", "https://nomad.example.com:4646", "addr in the nomad block of -config (docs/configuration.md#nomad)"},
+		{"NOPS_CONFIG", baseConfig, "the -config flag"},
+		{"NOPS_DB_PATH", "env.db", "db_path at the top level of -config (docs/configuration.md#storage-intervals-and-timeouts)"},
+		{"NOPS_LISTEN_ADDR", ":9090", "addr in the listen block of -config (docs/configuration.md#listen)"},
+		{"NOPS_PUBLIC_URL", "https://nops.example.com", "public_url at the top level of -config (docs/configuration.md#dashboard)"},
+		{"NOPS_LOG_LEVEL", "warn", "log_level at the top level of -config (docs/configuration.md#storage-intervals-and-timeouts)"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			for source, args := range map[string][]string{"alone": nil, "with the flag": flags} {
+				_, err := loadBase(args, map[string]string{tt.name: tt.value})
+				if want := tt.name + " was removed: " + tt.want; err == nil || err.Error() != want {
+					t.Errorf("%s: err = %v, want %q", source, err, want)
+				}
+			}
+			if _, err := loadBase(nil, map[string]string{tt.name: ""}); err != nil {
+				t.Errorf("empty: %v", err)
+			}
+		})
 	}
 
-	c, err = Load([]string{"-config", file}, rawEnvOf(map[string]string{"NOPS_DB_PATH": ""}), io.Discard)
-	if err != nil {
-		t.Fatal(err)
+	client := map[string]string{}
+	for _, v := range cli.Variables {
+		client[v] = "x"
 	}
-	if c.DeprecatedVariables != nil {
-		t.Errorf("without variables, deprecated variables = %q, want none", c.DeprecatedVariables)
+	if _, err := loadBase(nil, client); err != nil {
+		t.Errorf("the client's variables: %v", err)
 	}
 }
 
@@ -1746,7 +1654,7 @@ func TestLoadTopLevelInvalid(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.attr+"="+tt.value, func(t *testing.T) {
 			file := writeConfig(t, defaultRepo+tt.attr+" = "+tt.value+"\n")
-			_, err := Load([]string{"-config", file}, envOf(map[string]string{"NOPS_PUBLIC_URL": ""}), io.Discard)
+			_, err := Load([]string{"-config", file}, envOf(nil), io.Discard)
 			if err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Errorf("err = %v, want one containing %q", err, tt.want)
 			}
@@ -1776,10 +1684,10 @@ func TestLoadTopLevelOptionsRemoved(t *testing.T) {
 			if tt.valueEnv != "" {
 				vars = append(vars, tt.valueEnv)
 			}
-			_, err := Load([]string{"-" + tt.flag, tt.value}, envOf(nil), io.Discard)
+			_, err := loadBase([]string{"-" + tt.flag, tt.value}, nil)
 			errs := map[string]error{"flag -" + tt.flag: err}
 			for _, v := range vars {
-				_, errs[v] = Load(nil, envOf(map[string]string{v: tt.value}), io.Discard)
+				_, errs[v] = loadBase(nil, map[string]string{v: tt.value})
 			}
 			for source, err := range errs {
 				if err == nil || !strings.Contains(err.Error(), source+" was removed: "+tt.want) {
@@ -1841,7 +1749,7 @@ notify "gotify" {
 	}
 }
 
-// An invalid file gets the messages Load gives without flags or variables.
+// An invalid file gets the messages Load gives without other flags.
 func TestValidateGivesTheMessagesOfLoad(t *testing.T) {
 	file := writeConfig(t, `apply_timeout = "0s"
 listen {
@@ -1854,7 +1762,7 @@ repository "a b" {
   url = "`+repo+`"
 }
 `)
-	_, want := Load([]string{"-config", file}, rawEnvOf(nil), io.Discard)
+	_, want := Load([]string{"-config", file}, envOf(nil), io.Discard)
 	if want == nil {
 		t.Fatal("Load: no error")
 	}
@@ -1871,7 +1779,7 @@ listen {
   addr = "8080"
 }
 `)
-	if _, err := Load([]string{"-config", file, "-listen-addr", ":9090", "-log-level", "info"}, envOf(nil), io.Discard); err != nil {
+	if _, err := loadBase([]string{"-config", file, "-listen-addr", ":9090", "-log-level", "info"}, nil); err != nil {
 		t.Fatalf("Load with the flags: %v", err)
 	}
 	err := Validate(file)

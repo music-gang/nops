@@ -13,7 +13,7 @@ import (
 )
 
 // TestE2EJobFromASecondRepository runs nops on two repositories: "default" and
-// "apps", each a repository block of NOPS_CONFIG. A job in apps runs a hook
+// "apps", each a repository block of the -config file. A job in apps runs a hook
 // kept in the default repository, and its deployment records the repository
 // it came from.
 func TestE2EJobFromASecondRepository(t *testing.T) {

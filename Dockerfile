@@ -12,8 +12,8 @@ ARG TARGETPLATFORM
 COPY $TARGETPLATFORM/nops /nops
 
 # Writable by nonroot, so the default -db-path (nops.db) works in a
-# throwaway container; a real deployment mounts a volume and sets
-# NOPS_DB_PATH (docs/configuration.md#running-nops-as-a-nomad-job).
+# throwaway container; a real deployment mounts a volume and sets db_path
+# (docs/running-nops.md#as-a-nomad-job).
 WORKDIR /home/nonroot
 USER nonroot:nonroot
 EXPOSE 8080

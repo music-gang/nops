@@ -9,7 +9,7 @@ are in [philosophy](philosophy.md).
 | Package | Role |
 |---|---|
 | `cmd/nops` | Runs the server (`nops serve`): wires everything together and runs the loops and the dashboard. Any other command goes to `internal/cli`. |
-| `internal/config` | Flags, environment variables, and the configuration file. |
+| `internal/config` | Flags and the configuration file. |
 | `internal/gitwatch` | Keeps each repository in memory and polls it. |
 | `internal/nomadx` | Nomad client: parse, plan, CAS register, dispatch. |
 | `internal/meta` | Reads and validates the `nops_*` keys. |
