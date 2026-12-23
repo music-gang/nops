@@ -111,7 +111,7 @@ report them again, but checks that each still holds.
 | Change | Update |
 |---|---|
 | Meta key | `internal/meta` and `meta-keys.md` |
-| Flag or environment variable | `internal/config` and `configuration.md` |
+| Option or flag | `internal/config` and `configuration.md` |
 | Policy behaviour | `policies.md` |
 | Hook contract | `hooks.md` and `examples/` |
 | State, transition, schema, recovery | `deployment-lifecycle.md` |
@@ -290,6 +290,6 @@ The words of [the glossary](glossary.md), plus:
 - Consumers define small interfaces.
 - No `init()` with side effects, no global state; inject time.
 - Log with `log/slog`.
-- Every option is in the configuration file, and a new flag gets no
-  `NOPS_*` variable; every interval and timeout is configurable.
+- Every option is in the configuration file, never in an environment
+  variable; every interval and timeout is configurable.
 - Prefer an established package to writing a new library.

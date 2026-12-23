@@ -8,15 +8,11 @@ Every option of the Nops server, `nops serve`. To run Nops on a cluster, see
 
 - Every option is in the [configuration file](#configuration-file). Only
   `-config`, `-listen-addr`, `-public-url`, `-db-path`, `-nomad-addr` and
-  `-log-level` are also flags. Each still reads an environment variable,
-  `NOPS_` plus the flag name in upper case, dashes as underscores
-  (`-db-path` → `NOPS_DB_PATH`), but logs a WARN at start naming the
-  attribute that replaces it.
-- Precedence: flag, then variable, then the
-  [configuration file](#configuration-file), then default. An empty variable
-  counts as unset.
-- Nops ignores the standard `NOMAD_*` variables, so the ones Nomad sets for a
-  job don't change what Nops manages.
+  `-log-level` are also flags.
+- Precedence: flag, then the [configuration file](#configuration-file), then
+  default.
+- No option comes from an environment variable, so the `NOMAD_*` ones Nomad
+  sets for a job don't change what Nops manages.
 - Durations use Go syntax (`90s`, `5m`, `1h`) and must be positive.
 - Nops reports every invalid option at once and refuses to start.
   `nops config validate <file>` checks a file before it reaches the server.
@@ -30,9 +26,9 @@ Every secret is read from the file a `*_file` attribute of the
 
 ## Nomad
 
-| Flag | Variable | Default | Meaning |
-|---|---|---|---|
-| `-nomad-addr` | `NOPS_NOMAD_ADDR` | `http://127.0.0.1:4646` | Nomad HTTP API address. |
+| Flag | Default | Meaning |
+|---|---|---|
+| `-nomad-addr` | `http://127.0.0.1:4646` | Nomad HTTP API address. |
 
 The `nomad` block of the [configuration file](#configuration-file) says how
 Nops reaches Nomad. Only `addr` has a flag, which wins. One block at most:
@@ -61,9 +57,9 @@ nomad {
 
 ## Configuration file
 
-| Flag | Variable | Default | Meaning |
-|---|---|---|---|
-| `-config` | `NOPS_CONFIG` | none | HCL file of the options. |
+| Flag | Default | Meaning |
+|---|---|---|
+| `-config` | none | HCL file of the options. |
 
 ### Repositories
 
@@ -159,10 +155,10 @@ listen {
 
 ## Dashboard
 
-| Flag | Variable | Default | Meaning |
-|---|---|---|---|
-| `-listen-addr` | `NOPS_LISTEN_ADDR` | `:8080` | Address of the dashboard and the git webhook. |
-| `-public-url` | `NOPS_PUBLIC_URL` | derived from `-listen-addr` | URL people use to reach the dashboard, with its [sub path](running-nops.md#under-a-sub-path) if any. Set it behind a proxy or with OIDC. |
+| Flag | Default | Meaning |
+|---|---|---|
+| `-listen-addr` | `:8080` | Address of the dashboard and the git webhook. |
+| `-public-url` | derived from `-listen-addr` | URL people use to reach the dashboard, with its [sub path](running-nops.md#under-a-sub-path) if any. Set it behind a proxy or with OIDC. |
 
 Top-level attributes of the [configuration file](#configuration-file). Only
 `public_url` has a flag, `-public-url`, which wins:
@@ -181,7 +177,7 @@ webhook_secret_file = "/secrets/webhook"
 
 The `auth` block of the [configuration file](#configuration-file) picks how
 the dashboard logs people in ([authentication](dashboard.md#authentication)).
-It has no flag or variable, and Nops needs exactly one:
+It has no flag, and Nops needs exactly one:
 
 ```hcl
 auth "authentik" {
@@ -210,7 +206,7 @@ auth "authentik" {
 ## Access control
 
 The `acl` block of the [configuration file](#configuration-file) turns on
-the [ACL](acl.md). It has no flag or variable, and one block at most:
+the [ACL](acl.md). It has no flag, and one block at most:
 
 ```hcl
 acl {
@@ -228,7 +224,7 @@ acl {
 
 Each `notify` block of the [configuration file](#configuration-file) turns
 on a [notification adapter](logs-and-notifications.md#notifications). It has
-no flag or variable. You can turn on several, of the same type too:
+no flag. You can turn on several, of the same type too:
 
 ```hcl
 notify "slack" {
@@ -257,10 +253,10 @@ notify "alerts" {
 
 ## Storage, intervals, and timeouts
 
-| Flag | Variable | Default | Meaning |
-|---|---|---|---|
-| `-db-path` | `NOPS_DB_PATH` | `nops.db` | SQLite database file. Keep it on persistent storage. |
-| `-log-level` | `NOPS_LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error`. |
+| Flag | Default | Meaning |
+|---|---|---|
+| `-db-path` | `nops.db` | SQLite database file. Keep it on persistent storage. |
+| `-log-level` | `info` | `debug`, `info`, `warn` or `error`. |
 
 Top-level attributes of the [configuration file](#configuration-file). Only
 `db_path` and `log_level` have a flag, which wins:

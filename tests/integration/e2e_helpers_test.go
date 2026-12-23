@@ -128,23 +128,23 @@ type e2eNomad struct {
 
 // startNops runs the nops binary against the Nomad under test and the git
 // repository at repoURL, with basic auth (e2eUser) and short intervals so a
-// test does not wait for the production defaults. env entries ("KEY=value")
-// are added last and win. It waits for /healthz and kills the process at
-// cleanup if the test did not stop it.
+// test does not wait for the production defaults. config is the -config file of
+// nopsConfig, for a test with blocks of its own. It waits for /healthz and
+// kills the process at cleanup if the test did not stop it.
 //
 // Nops runs on a token of its own, never on the management one: a client token
 // holding the rule running-nops.md#the-nomad-token documents, in every
 // namespace it manages. So whatever nops asks of Nomad that the documented
 // token does not allow fails here and not on a cluster.
-func startNops(t *testing.T, repoURL string, n e2eNomad, env ...string) *nopsProc {
+func startNops(t *testing.T, repoURL string, n e2eNomad, config ...string) *nopsProc {
 	t.Helper()
-	return startNopsTLS(t, repoURL, nil, n, env...)
+	return startNopsTLS(t, repoURL, nil, n, config...)
 }
 
 // startNopsTLS is startNops for a nops that serves HTTPS itself (a tls block in
 // its configuration file): roots are the certificates its client trusts, and
 // nil is plain HTTP.
-func startNopsTLS(t *testing.T, repoURL string, roots *x509.CertPool, n e2eNomad, env ...string) *nopsProc {
+func startNopsTLS(t *testing.T, repoURL string, roots *x509.CertPool, n e2eNomad, config ...string) *nopsProc {
 	t.Helper()
 	scheme, client := "http", http.DefaultClient
 	if roots != nil {
@@ -159,20 +159,18 @@ func startNopsTLS(t *testing.T, repoURL string, roots *x509.CertPool, n e2eNomad
 	if n.namespaces == nil {
 		n.namespaces = []string{"default"}
 	}
-	config := withServerBlocks(t, env, repoURL, n, writeNopsToken(t, n.namespaces))
+	file := withServerBlocks(t, config, repoURL, n, writeNopsToken(t, n.namespaces))
 
 	dbPath := filepath.Join(t.TempDir(), "nops.db")
 	listenAddr := fmt.Sprintf("127.0.0.1:%d", freePort(t))
 
-	cmd := exec.Command(bin, "serve")
-	cmd.Env = append(os.Environ(),
-		"NOPS_NOMAD_ADDR="+addr,
-		"NOPS_DB_PATH="+dbPath,
-		"NOPS_LISTEN_ADDR="+listenAddr,
-		config,
-		"NOPS_PUBLIC_URL="+scheme+"://"+listenAddr,
+	cmd := exec.Command(bin, "serve",
+		"-config", file,
+		"-nomad-addr", addr,
+		"-db-path", dbPath,
+		"-listen-addr", listenAddr,
+		"-public-url", scheme+"://"+listenAddr,
 	)
-	cmd.Env = append(cmd.Env, env...)
 	cmd.Stdout = os.Stderr
 	cmd.Stderr = os.Stderr
 	if err := cmd.Start(); err != nil {
@@ -225,15 +223,17 @@ var e2eTopLevel = []struct{ name, value string }{
 
 // withServerBlocks adds the repository "default" at repoURL, the nomad block of
 // n with tokenFile, and the e2eTopLevel attributes the file does not set, to the
-// -config file of env (the last NOPS_CONFIG, as for the process), or to a new
-// one without, and returns the variable that names it.
-func withServerBlocks(t *testing.T, env []string, repoURL string, n e2eNomad, tokenFile string) string {
+// -config file of config, or to a new one without, and returns its path.
+func withServerBlocks(t *testing.T, config []string, repoURL string, n e2eNomad, tokenFile string) string {
 	t.Helper()
-	config := nopsConfig(t, "")
-	for _, kv := range env {
-		if strings.HasPrefix(kv, "NOPS_CONFIG=") {
-			config = kv
-		}
+	var path string
+	switch len(config) {
+	case 0:
+		path = nopsConfig(t, "")
+	case 1:
+		path = config[0]
+	default:
+		t.Fatalf("%d -config files, want one at most", len(config))
 	}
 	quoted := make([]string, len(n.namespaces))
 	for i, ns := range n.namespaces {
@@ -241,7 +241,6 @@ func withServerBlocks(t *testing.T, env []string, repoURL string, n e2eNomad, to
 	}
 	block := fmt.Sprintf("\nrepository \"default\" {\n  url = %q\n}\n\nnomad {\n  namespaces = [%s]\n  token_file = %q\n  ui_url     = %q\n}\n",
 		repoURL, strings.Join(quoted, ", "), tokenFile, n.uiURL)
-	path := strings.TrimPrefix(config, "NOPS_CONFIG=")
 	content, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -259,7 +258,7 @@ func withServerBlocks(t *testing.T, env []string, repoURL string, n e2eNomad, to
 	if _, err := f.WriteString(block); err != nil {
 		t.Fatal(err)
 	}
-	return config
+	return path
 }
 
 // writeNopsToken creates a client token holding the documented rule in every
@@ -319,7 +318,7 @@ func writeUsersFile(t *testing.T, username, password string) string {
 }
 
 // nopsConfig writes the -config file of a test, the auth block of the e2eUser
-// login followed by blocks, and returns the variable that names it.
+// login followed by blocks, and returns its path.
 func nopsConfig(t *testing.T, blocks string) string {
 	t.Helper()
 	file := filepath.Join(t.TempDir(), "nops.hcl")
@@ -327,7 +326,7 @@ func nopsConfig(t *testing.T, blocks string) string {
 	if err := os.WriteFile(file, []byte(auth+blocks), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return "NOPS_CONFIG=" + file
+	return file
 }
 
 // freePort asks the OS for a free TCP port by binding to :0 and releasing
@@ -527,26 +526,26 @@ type e2eEnv struct {
 	dash  *dashboard
 }
 
-func newE2E(t *testing.T, env ...string) *e2eEnv {
+func newE2E(t *testing.T, config ...string) *e2eEnv {
 	t.Helper()
-	return newE2EWithNomad(t, e2eNomad{}, env...)
+	return newE2EWithNomad(t, e2eNomad{}, config...)
 }
 
 // newE2EWithNomad is newE2E with n in the nomad block of nops.
-func newE2EWithNomad(t *testing.T, n e2eNomad, env ...string) *e2eEnv {
+func newE2EWithNomad(t *testing.T, n e2eNomad, config ...string) *e2eEnv {
 	t.Helper()
-	e := newE2EWithoutLogin(t, n, env...)
+	e := newE2EWithoutLogin(t, n, config...)
 	e.dash.login(t, e2eUser, e2ePassword)
 	return e
 }
 
 // newE2EWithoutLogin is newE2EWithNomad with the dashboard client not logged
 // in: with the ACL on, a login needs a binding rule first.
-func newE2EWithoutLogin(t *testing.T, n e2eNomad, env ...string) *e2eEnv {
+func newE2EWithoutLogin(t *testing.T, n e2eNomad, config ...string) *e2eEnv {
 	t.Helper()
 	c, raw := newClient(t)
 	repo := newScratchRepo(t)
-	proc := startNops(t, repo.url, n, env...)
+	proc := startNops(t, repo.url, n, config...)
 
 	// Read-only use of nops's own database, alongside the running process (WAL).
 	st, err := store.Open(proc.dbPath)

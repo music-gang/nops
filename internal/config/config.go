@@ -1,12 +1,10 @@
-// Package config reads the nops settings from flags, NOPS_* environment
-// variables and the HCL file of -config, and validates them.
+// Package config reads the nops settings from flags and the HCL file of
+// -config, and validates them.
 //
-// Every option is in the file. A few also have a flag and an environment
-// variable (NOPS_ followed by the flag name in upper case, with dashes as
-// underscores): a flag wins over the variable, the variable over the file, the
-// file over the default. The variables are deprecated: Load lists the ones set
-// in Config.DeprecatedVariables. nops reads nothing else: the standard NOMAD_*
-// variables are ignored. The reference for users is docs/configuration.md:
+// Every option is in the file. A few also have a flag: it wins over the file,
+// the file over the default. No option comes from an environment variable:
+// Load refuses the NOPS_* ones that used to set an option, and ignores the
+// standard NOMAD_* ones. The reference for users is docs/configuration.md:
 // keep it aligned with the options table and the file's schema here.
 package config
 
@@ -157,20 +155,8 @@ type Config struct {
 
 	LogLevel slog.Level
 
-	// DeprecatedVariables are the NOPS_* variables set, whether a flag wins
-	// over them or not, in the order of the options. nops serve logs a WARN
-	// for each.
-	DeprecatedVariables []DeprecatedVariable
-
 	// files reads the files the configuration names.
 	files files
-}
-
-// DeprecatedVariable is a NOPS_* variable of nops serve that is set, and what
-// replaces it.
-type DeprecatedVariable struct {
-	Name       string
-	ReplacedBy string
 }
 
 // Repository is one repository of jobs.
@@ -221,42 +207,36 @@ type Notify struct {
 }
 
 type option struct {
-	name  string // flag name; the env var is derived from it
+	name  string // flag name
 	def   string
 	usage string
 	set   func(c *Config, v string) error
-	// replacedBy says what replaces the deprecated env var.
-	replacedBy string
-}
-
-func (o option) env() string {
-	return "NOPS_" + strings.ToUpper(strings.ReplaceAll(o.name, "-", "_"))
 }
 
 var options = []option{
-	{name: "nomad-addr", replacedBy: nomadReplacement("addr"),
+	{name: "nomad-addr",
 		def: defaultNomadAddr, usage: "Nomad HTTP API address (wins over addr in the nomad block of -config)",
 		set: func(c *Config, v string) (err error) { c.NomadAddr, err = httpURL(v); return }},
 
-	{name: "config", replacedBy: "the -config flag",
+	{name: "config",
 		usage: "HCL `file` of the options",
 		set:   func(c *Config, v string) (err error) { c.ConfigFile, err = readableFile(v); return }},
 
-	{name: "db-path", replacedBy: topLevelReplacement("db_path", "storage-intervals-and-timeouts"),
+	{name: "db-path",
 		def: "nops.db", usage: "SQLite database `file` (wins over db_path in -config)",
 		set: func(c *Config, v string) (err error) { c.DBPath, err = required(v); return }},
-	{name: "listen-addr", replacedBy: "addr in the listen block of -config (docs/configuration.md#listen)",
+	{name: "listen-addr",
 		def: ":8080", usage: "address of the dashboard and the git webhook (wins over addr in the listen block of -config)",
 		set: (*Config).setListenAddr},
 
-	{name: "public-url", replacedBy: topLevelReplacement("public_url", "dashboard"),
+	{name: "public-url",
 		usage: "external URL of the dashboard: the OIDC redirect URL and the links in notifications are built on it, and its own path (if any) becomes the dashboard's base path (default: derived from -listen-addr; wins over public_url in -config)",
 		set: func(c *Config, v string) (err error) {
 			c.PublicURL, err = optionalURL(v)
 			return
 		}},
 
-	{name: "log-level", replacedBy: topLevelReplacement("log_level", "storage-intervals-and-timeouts"),
+	{name: "log-level",
 		def: "info", usage: "log level: debug, info, warn or error (wins over log_level in -config)",
 		set: func(c *Config, v string) error { return c.LogLevel.UnmarshalText([]byte(v)) }},
 }
@@ -281,7 +261,11 @@ type removedOption struct {
 	valueEnv string
 }
 
-func (o removedOption) env() string { return option{name: o.name}.env() }
+// env is the variable that set the option: NOPS_ and the flag name in upper
+// case, with dashes as underscores.
+func (o removedOption) env() string {
+	return "NOPS_" + strings.ToUpper(strings.ReplaceAll(o.name, "-", "_"))
+}
 
 var removedOptions = []removedOption{
 	{name: "oidc-allowed-users", replacedBy: "limit who can log in at the identity provider, or with binding rules and the ACL on (docs/acl.md#binding-rules)"},
@@ -327,6 +311,17 @@ var removedOptions = []removedOption{
 	{name: "sync-window-time-zone", replacedBy: topLevelReplacement("sync_window_time_zone", "storage-intervals-and-timeouts")},
 }
 
+// removedVariables are the variables that set the options whose flag stays,
+// and what replaces each. Like a removed option, one still set stops Nops.
+var removedVariables = []struct{ name, replacedBy string }{
+	{"NOPS_NOMAD_ADDR", nomadReplacement("addr")},
+	{"NOPS_CONFIG", "the -config flag"},
+	{"NOPS_DB_PATH", topLevelReplacement("db_path", "storage-intervals-and-timeouts")},
+	{"NOPS_LISTEN_ADDR", "addr in the listen block of -config (docs/configuration.md#listen)"},
+	{"NOPS_PUBLIC_URL", topLevelReplacement("public_url", "dashboard")},
+	{"NOPS_LOG_LEVEL", topLevelReplacement("log_level", "storage-intervals-and-timeouts")},
+}
+
 // topLevelReplacement says which top-level attribute of the file replaces a
 // removed option, and the section of docs/configuration.md that holds it.
 func topLevelReplacement(attr, section string) string {
@@ -358,7 +353,7 @@ func notifyReplacement(attr, typ string) string {
 }
 
 // value is the flag.Value of every option: it only records the raw string,
-// parsing happens once the source (flag, env or default) is known.
+// parsing happens once the source (flag or default) is known.
 type value struct {
 	s       string
 	boolean bool
@@ -389,8 +384,9 @@ func newFlagSet(out io.Writer) (*flag.FlagSet, []*value) {
 }
 
 // Load builds the configuration from the command-line arguments (without
-// "nops serve") and the environment, read through getenv. Usage and flag errors are
-// written to out. With -h it returns flag.ErrHelp before any option is
+// "nops serve") and the -config file. getenv reads the environment, only to
+// refuse the variables that were removed. Usage and flag errors are written to
+// out. With -h it returns flag.ErrHelp before any option is
 // validated. Every invalid value is reported, each prefixed with where it
 // came from.
 func Load(args []string, getenv func(string) string, out io.Writer) (*Config, error) {
@@ -409,22 +405,18 @@ func Load(args []string, getenv func(string) string, out io.Writer) (*Config, er
 
 	c := newConfig()
 	var errs []error
-	explicit := make(map[string]bool) // the options given by flag or variable
 	for i, o := range options {
-		v, source := o.def, "-"+o.name+" / "+o.env()
-		e := getenv(o.env())
-		if e != "" {
-			c.DeprecatedVariables = append(c.DeprecatedVariables, DeprecatedVariable{Name: o.env(), ReplacedBy: o.replacedBy})
-		}
+		v, source := o.def, "the default of -"+o.name
 		if set[o.name] {
 			v, source = vals[i].s, "flag -"+o.name
-			explicit[o.name] = true
-		} else if e != "" {
-			v, source = e, o.env()
-			explicit[o.name] = true
 		}
 		if err := o.set(c, v); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", source, err))
+		}
+	}
+	for _, v := range removedVariables {
+		if getenv(v.name) != "" {
+			errs = append(errs, fmt.Errorf("%s was removed: %s", v.name, v.replacedBy))
 		}
 	}
 	for _, o := range removedOptions {
@@ -437,15 +429,15 @@ func Load(args []string, getenv func(string) string, out io.Writer) (*Config, er
 			errs = append(errs, fmt.Errorf("%s was removed: %s", o.valueEnv, o.replacedBy))
 		}
 	}
-	errs = append(errs, c.loadFile(explicit)...)
+	errs = append(errs, c.loadFile(set)...)
 	if err := errors.Join(errs...); err != nil {
 		return nil, err
 	}
 	return c, nil
 }
 
-// Validate checks the -config file at file as Load does with no flag and no
-// variable, with the same messages, and opens none of the files it names: a
+// Validate checks the -config file at file as Load does with no other flag,
+// with the same messages, and opens none of the files it names: a
 // *_file attribute only counts as set. Every attribute is checked, also those
 // a flag would override.
 func Validate(file string) error {
@@ -485,7 +477,7 @@ func newConfig() *Config {
 
 // loadFile reads the -config file, validates it and checks the rules between
 // options. An attribute that has a flag counts only when its option is not in
-// explicit, the options given by flag or variable.
+// explicit, the options given by flag.
 func (c *Config) loadFile(explicit map[string]bool) []error {
 	var errs []error
 	fc, fileErr := readConfigFile(c.ConfigFile)
@@ -660,7 +652,7 @@ func readConfigFile(file string) (*fileConfig, error) {
 
 // loadTopLevel reads the top-level attributes of fc, when there is a file. Of
 // those with a flag, an attribute counts only when its option is not in
-// explicit, the options given by flag or variable. Every error names the file
+// explicit, the options given by flag. Every error names the file
 // and the attribute.
 func (c *Config) loadTopLevel(fc *fileConfig, explicit map[string]bool) []error {
 	if fc == nil {
@@ -723,7 +715,7 @@ func (c *Config) loadTopLevel(fc *fileConfig, explicit map[string]bool) []error 
 
 // loadListen sets the address, the timeouts and the TLS files of the listen
 // block of fc, when it has one. Its addr counts only when -listen-addr is not
-// in explicit, the options given by flag or variable. Every error names the
+// in explicit, the options given by flag. Every error names the
 // file and the attribute.
 func (c *Config) loadListen(fc *fileConfig, explicit map[string]bool) []error {
 	if fc == nil || fc.Listen == nil {
@@ -780,8 +772,8 @@ func (c *Config) loadListen(fc *fileConfig, explicit map[string]bool) []error {
 }
 
 // loadNomad reads the nomad block of fc, when it has one. Its addr counts
-// only when -nomad-addr is not in explicit, the options given by flag or
-// variable. Every error names the file and the attribute.
+// only when -nomad-addr is not in explicit, the options given by flag.
+// Every error names the file and the attribute.
 func (c *Config) loadNomad(fc *fileConfig, explicit map[string]bool) []error {
 	if fc == nil || fc.Nomad == nil {
 		return nil
@@ -1151,14 +1143,14 @@ func (c *Config) Nomad() *api.Config {
 func usage(out io.Writer) {
 	fmt.Fprintln(out, "Usage: nops serve [flags]")
 	fmt.Fprintln(out)
-	fmt.Fprintln(out, "Every flag can be set with its environment variable instead; the flag wins.")
+	fmt.Fprintln(out, "Every option is in the -config file; a flag wins over it.")
 	fmt.Fprintln(out)
 	for _, o := range options {
 		def := ""
 		if o.def != "" {
 			def = fmt.Sprintf(" (default %q)", o.def)
 		}
-		fmt.Fprintf(out, "  -%s, %s%s\n\t%s\n", o.name, o.env(), def, strings.ReplaceAll(o.usage, "`", ""))
+		fmt.Fprintf(out, "  -%s%s\n\t%s\n", o.name, def, strings.ReplaceAll(o.usage, "`", ""))
 	}
 }
 
@@ -1355,7 +1347,7 @@ func readableFile(path string) (string, error) {
 	if path == "" {
 		return "", nil
 	}
-	f, err := os.Open(path) // #nosec G304 -- the path is an operator's flag or environment variable
+	f, err := os.Open(path) // #nosec G304 -- the path is an operator's flag or attribute
 	if err != nil {
 		return "", err
 	}
@@ -1377,7 +1369,7 @@ func secretFile(path string) (string, error) {
 	if path == "" {
 		return "", nil
 	}
-	b, err := os.ReadFile(path) // #nosec G304 -- the path is an operator's flag or environment variable
+	b, err := os.ReadFile(path) // #nosec G304 -- the path is an operator's flag or attribute
 	if err != nil {
 		return "", err
 	}

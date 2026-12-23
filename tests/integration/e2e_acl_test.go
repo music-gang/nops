@@ -177,8 +177,7 @@ acl {
 // TestE2EACLRefusesToStartWithoutABootstrapToken: the ACL is not a switch to
 // flip without the token that administers it.
 func TestE2EACLRefusesToStartWithoutABootstrapToken(t *testing.T) {
-	cmd := exec.Command(buildNopsBinary(t), "serve")
-	cmd.Env = append(os.Environ(), nopsConfig(t, "repository \"default\" {\n  url = \"https://git.example.com/x.git\"\n}\n\nacl {\n  enabled = true\n}\n"))
+	cmd := exec.Command(buildNopsBinary(t), "serve", "-config", nopsConfig(t, "repository \"default\" {\n  url = \"https://git.example.com/x.git\"\n}\n\nacl {\n  enabled = true\n}\n"))
 	out, err := cmd.CombinedOutput()
 	if err == nil || !strings.Contains(string(out), "acl: bootstrap_token_file: required with enabled = true") {
 		t.Errorf("err %v, output %q, want a refusal that names the bootstrap token", err, out)

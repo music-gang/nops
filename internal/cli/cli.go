@@ -20,9 +20,9 @@ import (
 	"github.com/music-gang/nops/internal/version"
 )
 
-// Variables are the environment variables the client reads. The server reads
-// every flag as NOPS_<FLAG> too, so none of its flags may take one of these
-// names (a test in internal/config keeps it so).
+// Variables are the environment variables the client reads. The server refuses
+// to start with a variable that was removed, so none of those may take one of
+// these names (a test in internal/config keeps it so).
 var Variables = []string{"NOPS_ADDR", "NOPS_TOKEN", "NOPS_TOKEN_FILE", "NOPS_NAMESPACE"}
 
 // Exit codes of Run.
