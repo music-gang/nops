@@ -77,9 +77,9 @@ failing test first.
 
 ## Security and operations audit
 
-Before a minor or major release, review what changed since the last tag for
-how it can be attacked and how it fails. The first audit, before `v1`, covers
-everything. Check against:
+Before a minor or major release, review what changed since the last one, its
+patches included, for how it can be attacked and how it fails. The first audit,
+before `v1`, covers everything. Check against:
 
 - **Security:** the [OWASP ASVS 5.0](https://owasp.org/www-project-application-security-verification-standard/),
   level 2 for the chapters that apply and level 3 for V8 Authorization and
@@ -224,8 +224,9 @@ are `X.Y.Z`, `X.Y` and `latest`. The image is distroless with the binary
 only. The version comes from the tag, set at build time with
 `-ldflags -X github.com/music-gang/nops/internal/version.version=<tag>`.
 
-Bump by hand: the goreleaser version in `release.yml` and `ci.yml`, and the
-Debian release of the base image.
+Bump by hand: goreleaser in `release.yml` and `ci.yml`, gosec in `ci.yml` and
+the [commands](#commands), Vale in `ci.yml`, `govulncheck` in `vuln.yml`, and
+the Debian release of the base image.
 
 ## Commit messages
 

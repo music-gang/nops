@@ -13,8 +13,11 @@ Every option of the Nops server, `nops serve`. To run Nops on a cluster, see
   default.
 - No option comes from an environment variable, so the `NOMAD_*` ones Nomad
   sets for a job don't change what Nops manages.
-- Durations use Go syntax (`90s`, `5m`, `1h`) and must be positive.
-- Nops reports every invalid option at once and refuses to start.
+- Durations use Go syntax (`90s`, `5m`, `1h`) and must be positive, unless
+  their row says what `0` does.
+- Nops reports every invalid option at once and refuses to start. An error in
+  the structure of the file, such as an unknown attribute, hides the ones in
+  its values until you fix it.
   `nops config validate <file>` checks a file before it reaches the server.
 - `nops serve -h` lists every flag. `nops -version` prints the version.
 
