@@ -4,6 +4,27 @@ What changes in each release of Nops, newest first. Before upgrading, read
 [Upgrading](docs/running-nops.md#upgrading). Release candidates are on the
 [GitHub releases](https://github.com/music-gang/nops/releases) only.
 
+## v0.18.0
+
+### Breaking changes
+
+- `config`: `nops serve` no longer takes options from environment variables,
+  deprecated since v0.16.0. It refuses to start with `NOPS_CONFIG`,
+  `NOPS_LISTEN_ADDR`, `NOPS_PUBLIC_URL`, `NOPS_DB_PATH`, `NOPS_NOMAD_ADDR` or
+  `NOPS_LOG_LEVEL` set. Before upgrading, pass `-config` as a flag, and move
+  the others to the configuration file or to their flag. The variables of the
+  [command-line client](docs/cli.md#configuration), such as `NOPS_ADDR`, stay
+  ([rules](docs/configuration.md#rules),
+  [#372](https://github.com/music-gang/nops/pull/372)).
+
+### Other changes
+
+- The dependencies are updated: `go-git` moves to v5.19.5, `hcl` to v2.26.0
+  and `golang.org/x/crypto` to v0.62.0
+  ([#375](https://github.com/music-gang/nops/pull/375),
+  [#368](https://github.com/music-gang/nops/pull/368),
+  [#376](https://github.com/music-gang/nops/pull/376)).
+
 ## v0.17.3
 
 ### Other changes
