@@ -136,8 +136,9 @@ go run github.com/securego/gosec/v2/cmd/gosec@v2.30.0 -conf .github/gosec.json -
 vale sync && vale docs README.md CONTRIBUTING.md CHANGELOG.md internal/web/templates
 
 # the docs site, previewed on http://127.0.0.1:8000
-pip install -r scripts/mkdocs/requirements.txt
-mkdocs serve
+pip install -r scripts/site/requirements.txt
+python3 scripts/site/stage.py   # again after each change to a page
+zensical serve
 
 # Nomad and Nops on this machine: the dashboard on http://127.0.0.1:8080,
 # login admin/admin; Ctrl-C stops both

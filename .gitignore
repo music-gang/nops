@@ -5,8 +5,10 @@
 /dist/
 # Downloaded by `vale sync`.
 /.vale/Google/
-# The docs site, built by `mkdocs build`.
+# The docs site and its pages (scripts/site/stage.py), and the cache of Zensical.
 /site/
+/site-pages/
+/.cache/
 __pycache__/
 # Editor settings.
 /.vscode/

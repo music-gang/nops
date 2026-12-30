@@ -112,11 +112,12 @@ jobs:
         with:
           python-version: "3.13"
           cache: pip
-          cache-dependency-path: scripts/mkdocs/requirements.txt
+          cache-dependency-path: scripts/site/requirements.txt
       - name: docs site
         run: |
-          pip install -r scripts/mkdocs/requirements.txt
-          mkdocs build --strict
+          pip install -r scripts/site/requirements.txt
+          python3 scripts/site/stage.py
+          zensical build --strict
 
   integration-nomad:
     name: integration (Nomad ${{ matrix.nomad.version }})

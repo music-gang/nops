@@ -1,0 +1,15 @@
+/* The teal of the logo. On white it is too light to read, so the light scheme
+   takes a darker one: both keep the contrast of WCAG AA (4.5:1). */
+[data-md-color-scheme="default"] {
+  --md-primary-fg-color: #0a7a70;
+  --md-accent-fg-color: #086660;
+  --md-accent-fg-color--transparent: #0866601a;
+  --md-typeset-a-color: #0a7a70;
+}
+
+[data-md-color-scheme="slate"] {
+  --md-primary-fg-color: #08d8b8;
+  --md-accent-fg-color: #48f8c8;
+  --md-accent-fg-color--transparent: #48f8c81a;
+  --md-typeset-a-color: #08d8b8;
+}
