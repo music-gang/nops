@@ -671,6 +671,148 @@ func TestDocTablesMatchTheOptions(t *testing.T) {
 	}
 }
 
+// docAttributes are the attributes in the tables of each section of
+// docs/configuration.md, with the cell of their Default column.
+func docAttributes(t *testing.T) map[string]map[string]string {
+	t.Helper()
+	b, err := os.ReadFile("../../docs/configuration.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]map[string]string{}
+	var section string
+	column := -1 // of Default in the table being read, -1 outside one of attributes
+	for line := range strings.SplitSeq(string(b), "\n") {
+		if title, ok := strings.CutPrefix(line, "#"); ok {
+			section = strings.TrimLeft(title, "# ")
+		}
+		if !strings.HasPrefix(line, "|") {
+			column = -1
+			continue
+		}
+		cells := strings.Split(line, " | ")
+		if cells[0] == "| Attribute" {
+			column = slices.Index(cells, "Default")
+			continue
+		}
+		if column < 0 || strings.HasPrefix(line, "|---") {
+			continue
+		}
+		name := strings.Trim(cells[0], "| `")
+		if out[section] == nil {
+			out[section] = map[string]string{}
+		}
+		if _, ok := out[section][name]; ok {
+			t.Errorf("%s: %s is documented twice", section, name)
+		}
+		out[section][name] = cells[column]
+	}
+	return out
+}
+
+// TestDocTablesMatchTheAttributes checks the attribute tables of
+// docs/configuration.md against the schema of the -config file, in both
+// directions, and each default they give against what Load sets without the
+// attribute. An attribute the schema requires must say so.
+func TestDocTablesMatchTheAttributes(t *testing.T) {
+	c, err := Load([]string{"-config", writeFile(t, "nops.hcl", `
+repository "apps" {
+  url = "https://git.example.com/x.git"
+}
+auth "local" {
+  type       = "basic"
+  users_file = "`+writeFile(t, "users", "")+`"
+}
+notify "phone" {
+  type = "ntfy"
+  url  = "https://ntfy.example.com/nops"
+}
+`)}, envOf(nil), io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The sections with the attributes of each block, and the defaults: a
+	// duration, or the text of the page. An attribute not here has none.
+	blocks := []struct {
+		schema   any
+		sections []string
+		defaults map[string]any
+	}{
+		{fileConfig{}, []string{"Dashboard", "Storage, intervals, and timeouts"}, map[string]any{
+			"db_path": c.DBPath, "log_level": strings.ToLower(c.LogLevel.String()), "spec_retention": c.SpecRetention,
+			"git_poll_interval": c.GitPollInterval, "drift_interval": c.DriftInterval, "engine_interval": c.EngineInterval,
+			"hook_poll_interval": c.HookPollInterval, "apply_timeout": c.ApplyTimeout,
+			"sync_window_time_zone": c.SyncWindowLocation.String(),
+		}},
+		{fileNomad{}, []string{"Nomad"}, map[string]any{
+			"addr": c.NomadAddr, "namespaces": fmt.Sprintf("%q", c.NomadNamespaces),
+			"tls_skip_verify": fmt.Sprint(c.NomadTLSSkipVerify), "timeout": c.NomadTimeout,
+		}},
+		{fileRepository{}, []string{"Repositories"}, map[string]any{
+			"branch": c.Repositories[0].Branch, "username": c.Repositories[0].Username, "timeout": c.Repositories[0].Timeout,
+		}},
+		{fileListen{}, []string{"Listen"}, map[string]any{
+			"addr": c.ListenAddr, "read_header_timeout": c.ReadHeaderTimeout, "read_timeout": c.ReadTimeout,
+			"write_timeout": c.WriteTimeout, "idle_timeout": c.IdleTimeout,
+		}},
+		{fileTLS{}, []string{"Certificate and key"}, nil},
+		{fileAuth{}, []string{"Authentication"}, map[string]any{
+			"max_failures": fmt.Sprint(c.Auth.MaxFailures), "failure_window": c.Auth.FailureWindow,
+		}},
+		{fileACL{}, []string{"Access control"}, map[string]any{"enabled": fmt.Sprint(c.ACL)}},
+		{fileNotify{}, []string{"Notifications"}, map[string]any{"timeout": c.Notify[0].Timeout}},
+	}
+
+	doc := docAttributes(t)
+	for _, b := range blocks {
+		cells := map[string]string{}
+		for _, s := range b.sections {
+			if len(doc[s]) == 0 {
+				t.Errorf("docs/configuration.md has no attribute table under %q", s)
+			}
+			for name, cell := range doc[s] {
+				cells[name] = cell
+			}
+			delete(doc, s)
+		}
+		schema := reflect.TypeOf(b.schema)
+		for f := range schema.Fields() {
+			name, kind, _ := strings.Cut(f.Tag.Get("hcl"), ",")
+			if kind == "label" || kind == "block" {
+				continue
+			}
+			cell, ok := cells[name]
+			delete(cells, name)
+			if !ok {
+				t.Errorf("%q has no row for %s", b.sections, name)
+				continue
+			}
+			if kind == "" && !strings.Contains(cell, "**required**") {
+				t.Errorf("%q: %s is required, its default says %q", b.sections, name, cell)
+			}
+			got, ok := docDefault(cell)
+			if !ok {
+				t.Errorf("%q: the default of %s (%q) is not one docDefault reads", b.sections, name, cell)
+				continue
+			}
+			want := b.defaults[name]
+			if d, isDuration := want.(time.Duration); isDuration {
+				if v, err := time.ParseDuration(got); err != nil || v != d {
+					t.Errorf("%q gives %s the default %q, the code has %v", b.sections, name, got, d)
+				}
+			} else if want == nil && got != "" || want != nil && got != want {
+				t.Errorf("%q gives %s the default %q, the code has %v", b.sections, name, got, want)
+			}
+		}
+		for name := range cells {
+			t.Errorf("%q documents %s, which is not an attribute", b.sections, name)
+		}
+	}
+	for section := range doc {
+		t.Errorf("the attribute table under %q is not checked against the code", section)
+	}
+}
+
 // TestLoadSyncWindowTimeZone: a sync window is read in UTC unless the operator
 // names a zone, and what is named is an IANA zone that Load resolves, so a
 // typo stops the start rather than shifting every window.
