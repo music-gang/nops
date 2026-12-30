@@ -1,0 +1,2 @@
+# The docs site (docs/development.md#commands). Dependabot moves this pin.
+zensical==0.1.8

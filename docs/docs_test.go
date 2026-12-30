@@ -32,7 +32,7 @@ func TestEveryTestNamedInTheDocsExists(t *testing.T) {
 		}
 		if d.IsDir() {
 			switch d.Name() {
-			case ".git", "node_modules", "vendor":
+			case ".git", "node_modules", "vendor", "site-pages":
 				return filepath.SkipDir
 			}
 			return nil
@@ -147,7 +147,7 @@ func markdownPages(t *testing.T) []string {
 		}
 		if d.IsDir() {
 			switch d.Name() {
-			case ".git", "node_modules", "vendor":
+			case ".git", "node_modules", "vendor", "site-pages":
 				return filepath.SkipDir
 			}
 			return nil

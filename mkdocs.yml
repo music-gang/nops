@@ -1,37 +1,33 @@
-# The docs site: docs/development.md#commands. The pages are the Markdown
-# of the repository as it is; scripts/mkdocs/hooks.py adapts it for the site.
+# The docs site, built by Zensical: docs/development.md#commands. The pages are
+# the Markdown of the repository; scripts/site/stage.py adapts it for the site.
 site_name: Nops
 site_description: A semi-automatic GitOps controller for HashiCorp Nomad.
 site_url: https://music-gang.github.io/nops/
 repo_url: https://github.com/music-gang/nops
 repo_name: music-gang/nops
 
-docs_dir: docs
-# docs/README.md is the index on GitHub, the menu replaces it; the root README
-# is the home page and the root CHANGELOG a page (the hook). The archive is
-# history, not part of the site.
-exclude_docs: |
-  /README.md
-  /archive/
-  docs_test.go
-watch:
-  - README.md
-  - CHANGELOG.md
-hooks:
-  - scripts/mkdocs/hooks.py
+# Written by scripts/site/stage.py.
+docs_dir: site-pages
+extra_css:
+  - site.css
 
 theme:
-  name: material
+  variant: modern
   logo: assets/logo.webp
   favicon: assets/logo.webp
   palette:
     - media: "(prefers-color-scheme: light)"
       scheme: default
+      # The colours of scripts/site/site.css.
+      primary: custom
+      accent: custom
       toggle:
         icon: material/weather-night
         name: Switch to dark mode
     - media: "(prefers-color-scheme: dark)"
       scheme: slate
+      primary: custom
+      accent: custom
       toggle:
         icon: material/weather-sunny
         name: Switch to light mode
@@ -51,16 +47,8 @@ markdown_extensions:
   - pymdownx.highlight
   - pymdownx.superfences
 
-# A broken link, a missing anchor or a page left out of the menu fails
-# `mkdocs build --strict`.
-validation:
-  nav:
-    omitted_files: warn
-  links:
-    not_found: warn
-    anchors: warn
-    unrecognized_links: warn
-
+# A page left out of the menu or a broken link fails scripts/site/stage.py, a
+# missing anchor fails `zensical build --strict`.
 nav:
   - Home: index.md
   - Tutorial:
