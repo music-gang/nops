@@ -115,7 +115,7 @@ jobs:
           cache-dependency-path: scripts/site/requirements.txt
       - name: docs site
         run: |
-          pip install -r scripts/site/requirements.txt
+          pip install --require-hashes -r scripts/site/requirements.txt
           python3 scripts/site/stage.py
           zensical build --strict
 

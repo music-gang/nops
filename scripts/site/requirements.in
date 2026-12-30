@@ -1,0 +1,6 @@
+# The docs site (docs/development.md#commands). requirements.txt pins these and
+# all they need, with hashes. Dependabot moves both files; after a change by
+# hand, run in this directory, on the Python of ci.yml:
+#   pip-compile --generate-hashes --strip-extras requirements.in
+zensical==0.1.8
+pyyaml # stage.py
